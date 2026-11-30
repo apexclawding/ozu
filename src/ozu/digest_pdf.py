@@ -35,7 +35,7 @@ from pathlib import Path
 from .config import brand, canonical_topic, get_config
 from .digest import _older_line
 from .indexer import _parse_frontmatter
-from . import brief
+from . import brief, news
 from .layout import AUTHORS, Document
 
 log = logging.getLogger("ozu.digest_pdf")
@@ -552,6 +552,9 @@ def _edition_sections(data: dict) -> list[dict]:
     if data.get("wiki"):
         out.append({"title": "Wiki this week", "kind": "wiki", "header": "",
                     "data": data["wiki"], "line": _wiki_line(data["wiki"])})
+    if data.get("news"):
+        out.append({"title": news.TITLE, "kind": "news", "header": "",
+                    "data": data["news"], "line": news.line(data["news"])})
     if data.get("digest"):
         out.append({"title": "Weekly digest", "kind": "digest", "header": "",
                     "data": data["digest"],
@@ -587,6 +590,8 @@ def _edition_line(sections: list[dict]) -> str:
             bits.append("weekly digest")
         elif s["kind"] == "wiki":
             bits.append("wiki sheet")
+        elif s["kind"] == "news":
+            bits.append(s["line"])
         elif s["kind"] == "trouble":
             bits.append(f"{s['data']['total']} page(s) unread")
     if results:
@@ -619,7 +624,7 @@ def _trouble_body(doc: Document, trouble: dict) -> None:
 _BODY = {
     "mail": _mail_body, "result": _result_body, "digest": _digest_body,
     "learn": _learn_body, "trouble": _trouble_body,
-    "wiki": _wiki_body,
+    "wiki": _wiki_body, "news": news.body,
 }
 _FOOTER = {"learn": LEARN_INVITE, "wiki": WIKI_INVITE}
 
@@ -679,6 +684,8 @@ def build_edition_pdf(data: dict, out_path: Path) -> Path:
         elif s["kind"] == "wiki":
             doc.head("", "Wiki this week", s["data"]["date"],
                      outline=s["title"])
+        elif s["kind"] == "news":
+            doc.head("", news.TITLE, data["weekday"], outline=s["title"])
         else:
             doc.head(f"{brand()} {kind}", s["title"], data["weekday"])
         _BODY[s["kind"]](doc, s["data"])
