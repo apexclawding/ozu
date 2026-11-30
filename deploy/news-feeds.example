@@ -1,0 +1,25 @@
+# The Morning's "Tech, last 24h" page (src/ozu/news.py). Point OZU_NEWS_FEEDS
+# at a copy of this file. One feed per line:
+#
+#   Group | Label | URL | take | match
+#
+# Group   heading on the page, in the order first seen here
+# take    how many headlines this feed may print (default 2; 0 turns it off)
+# match   optional regex an item must match in its categories or its link
+#         (the rest of the line, so it may contain `|`)
+# URL     `hn` is Hacker News ranked by points; anything else is RSS or Atom
+#
+# Each feed keeps only what it published in the last 24 hours. The feeds
+# below answered on 2026-11-30. Add your own: any RSS or Atom URL works.
+
+Headlines       | Hacker News     | hn                                          | 4
+Headlines       | Techmeme        | https://www.techmeme.com/feed.xml            | 3
+
+AI labs and dev | OpenAI          | https://openai.com/news/rss.xml              | 1
+AI labs and dev | Google DeepMind | https://deepmind.google/blog/rss.xml         | 1
+AI labs and dev | GitHub          | https://github.blog/feed/                    | 1
+AI labs and dev | Simon Willison  | https://simonwillison.net/atom/everything/   | 1
+
+# A general paper narrowed to one section by `match` (its categories or links):
+# World         | A newspaper     | https://news.example/feed                    | 2 | BUSINESS
+# World         | A news site     | https://site.example/rss                     | 2 | site\.example/(business|tech)/

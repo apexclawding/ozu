@@ -226,6 +226,10 @@ class Config:
         self.mail_dir = self.home / "mail"
         self.learn_dir = self.home / "learn"
         self.editions_dir = self.home / "editions"
+        # The Morning's "Tech, last 24h" page (news.py): the owner's feed
+        # list, one `Group | Label | URL | take | match` per line. Unset, no page.
+        nf = os.environ.get("OZU_NEWS_FEEDS", "").strip()
+        self.news_feeds = Path(nf).expanduser() if nf else None
         extra = [Path(p).expanduser() for p in
                  os.environ.get("OZU_SENT_DIRS", "").split(",") if p.strip()]
         self.sent_dirs = extra or [

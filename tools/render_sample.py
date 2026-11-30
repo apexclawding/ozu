@@ -92,6 +92,9 @@ def source_text(case) -> str:
             parts += [w["title"], w["what"]]
         for n in b.get("lately") or []:
             parts += [n["title"], n["summary"]]
+        for items in ((p.get("news") or {}).get("groups") or {}).values():
+            for it in items:
+                parts += [it["title"], it["meta"]]
         return "\n".join(b for b in parts if b)
     if case["kind"] == "learn":
         for item in p.get("new") or []:
