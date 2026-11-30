@@ -313,7 +313,7 @@ def test_sections_start_on_fresh_pages_with_no_blank_sheet_and_an_outline(tmp_pa
     assert with_header, "the result section must stamp the Build id"
     mail_page = next(i for i, p in enumerate(pages) if "Your checkmarks" in p)
     assert mail_page not in with_header
-    news_page = next(i for i, p in enumerate(pages) if "Could not be fetched: Sifted" in p)
+    news_page = next(i for i, p in enumerate(pages) if "Could not be fetched: Example Wire" in p)
     assert news_page not in with_header, "headlines must not route ink to a Build"
     assert "☐ Review PR #12" in "\n".join(pages[i] for i in with_header)
 

@@ -293,7 +293,7 @@ CASES["edition"] = {
                         "created": "2026-09-09"}],
         },
         # Tech, last 24h (news.py): headlines as the feeds give them, with
-        # the glyphs a Japanese or French source carries and a long title.
+        # the glyphs a non-English source carries and a long title.
         "news": {
             "groups": {
                 "Headlines": [
@@ -304,11 +304,11 @@ CASES["edition"] = {
                               "die Frage, wer die Netze bezahlt, wenn alle gleichzeitig "
                               "trainieren wollen …",
                      "link": "https://example.org/b", "meta": "Techmeme · 3h ago"}],
-                "Japan": [
-                    {"title": "Suzuki to launch robotic cart business — 東京 pilot",
-                     "link": "https://example.org/c", "meta": "Nikkei Asia"}],
+                "World": [
+                    {"title": "Unicode adds 漢字 variants — a font story",
+                     "link": "https://example.org/c", "meta": "Example Daily"}],
             },
-            "missing": ["Sifted"], "count": 3,
+            "missing": ["Example Wire"], "count": 3,
             "since": dt.datetime(2026, 9, 10, 5, 0, tzinfo=dt.timezone.utc),
         },
     },

@@ -19,7 +19,7 @@ RSS2 = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>x</title>
 <item><title>Fresh &amp; new: chips</title><link>https://a.example/1</link>
   <pubDate>Mon, 30 Nov 2026 04:00:00 +0000</pubDate><category>BUSINESS</category></item>
 <item><title>Yesterday morning</title><link>https://a.example/2</link>
-  <pubDate>Sun, 29 Nov 2026 07:00:00 +0000</pubDate><category>JAPAN</category></item>
+  <pubDate>Sun, 29 Nov 2026 07:00:00 +0000</pubDate><category>SPORTS</category></item>
 <item><title>Two days old</title><link>https://a.example/3</link>
   <pubDate>Sat, 28 Nov 2026 05:00:00 +0000</pubDate><category>BUSINESS</category></item>
 </channel></rss>"""
@@ -85,15 +85,15 @@ def test_the_window_the_take_and_the_match():
     from ozu.news import Feed, gather
     feeds = [Feed("World", "Paper", "https://a.example/feed", 5, "BUSINESS"),
              Feed("World", "Blog", "https://b.example/feed", 5),
-             Feed("Japan", "Nikkei", "https://c.example/rss", 1, r"/(business|tech)/")]
+             Feed("Section", "Daily", "https://c.example/rss", 1, r"/(business|tech)/")]
     data = gather(feeds, now=NOW, fetch=_fetcher(
         {"https://a.": RSS2, "https://b.": ATOM, "https://c.": RDF}))
     world = [i["title"] for i in data["groups"]["World"]]
-    # BUSINESS only, and inside 24h: the JAPAN item and the 2-day-old one are out
+    # BUSINESS only, and inside 24h: the SPORTS item and the 2-day-old one are out
     assert world == ["Fresh & new: chips", "Kernel 7.0 ships"]
     assert data["groups"]["World"][0]["meta"] == "Paper · 2h ago"
     # undated items are current; take=1 keeps the head of the filtered feed
-    assert [i["title"] for i in data["groups"]["Japan"]] == ["Robot carts"]
+    assert [i["title"] for i in data["groups"]["Section"]] == ["Robot carts"]
     assert data["count"] == 3 and data["missing"] == []
 
 
@@ -167,14 +167,14 @@ def test_the_feed_file_skips_bad_lines(tmp_path):
     from ozu.news import load_feeds
     p = tmp_path / "feeds"
     p.write_text("# comment\n\nHeadlines | HN | hn | 4\n"
-                 "Japan | JT | https://j.example/feed | 2 | BUSINESS\n"
-                 "Japan | NK | https://n.example/rss | 2 | /(business|tech)/\n"
+                 "World | NP | https://j.example/feed | 2 | BUSINESS\n"
+                 "World | DL | https://n.example/rss | 2 | /(business|tech)/\n"
                  "broken line\nX | Y | https://y.example | many\n"
                  "X | Z | https://z.example | 1 | (unclosed\n"
                  "Dev | Blog | https://b.example/feed\n")
     feeds = load_feeds(p)
     assert [(f.label, f.take, f.match) for f in feeds] == [
-        ("HN", 4, ""), ("JT", 2, "BUSINESS"), ("NK", 2, "/(business|tech)/"),
+        ("HN", 4, ""), ("NP", 2, "BUSINESS"), ("DL", 2, "/(business|tech)/"),
         ("Blog", 2, "")]
 
 
@@ -212,8 +212,8 @@ def test_the_page_renders_with_its_section_and_cover_line(tmp_path, env):
     data = {"kind": "morning", "date": "2026-11-30", "weekday": "Monday 30 November 2026",
             "stamp": "2026-11-30 07:00", "mail": None, "results": [], "learn": None,
             "digest": None, "wiki": None, "trouble": None, "brief": None,
-            "news": {"groups": {"Japan": [{"title": "Robot carts", "link": "",
-                                           "meta": "Nikkei"}]},
+            "news": {"groups": {"World": [{"title": "Robot carts", "link": "",
+                                           "meta": "Daily"}]},
                      "missing": ["Down"], "count": 1, "since": NOW}}
     sections = _edition_sections(data)
     assert [s["title"] for s in sections] == ["Tech, last 24h"]
