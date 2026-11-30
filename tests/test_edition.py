@@ -296,14 +296,14 @@ def test_sections_start_on_fresh_pages_with_no_blank_sheet_and_an_outline(tmp_pa
     level1 = [(t, page) for level, t, page in toc if level == 1]
     assert [t for t, _ in level1] == [
         "Ozu Morning", "What your ink became",
-        "Build result · Weekly Sunday “week ahead” note"]
+        "Build result · Weekly Sunday “week ahead” note", "Tech, last 24h"]
     starts = [page for _, page in level1]
     assert starts == sorted(starts) and len(set(starts)) == len(starts), (
         "every section starts on its own page")
     # the section's band is the first thing on its page: only the running
     # header and the band's kicker can come before its title
     for (_, page), band_title in zip(level1[1:], (
-            "What your ink became", "Weekly Sunday")):
+            "What your ink became", "Weekly Sunday", "Tech, last 24h")):
         assert band_title in pages[page - 1][:160], (band_title, pages[page - 1][:160])
     assert any(level == 2 and t == "Your checkmarks" for level, t, _ in toc)
 
@@ -313,6 +313,8 @@ def test_sections_start_on_fresh_pages_with_no_blank_sheet_and_an_outline(tmp_pa
     assert with_header, "the result section must stamp the Build id"
     mail_page = next(i for i, p in enumerate(pages) if "Your checkmarks" in p)
     assert mail_page not in with_header
+    news_page = next(i for i, p in enumerate(pages) if "Could not be fetched: Sifted" in p)
+    assert news_page not in with_header, "headlines must not route ink to a Build"
     assert "☐ Review PR #12" in "\n".join(pages[i] for i in with_header)
 
     # the Morning opens on the brief, not a contents page; the delete list is

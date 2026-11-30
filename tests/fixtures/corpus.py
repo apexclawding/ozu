@@ -292,6 +292,25 @@ CASES["edition"] = {
                         "summary": "Morning sun ② vs. shade ③ — decide before the order.",
                         "created": "2026-09-09"}],
         },
+        # Tech, last 24h (news.py): headlines as the feeds give them, with
+        # the glyphs a Japanese or French source carries and a long title.
+        "news": {
+            "groups": {
+                "Headlines": [
+                    {"title": "Zoë's façade: a 2 € RISC-V board ships ② weeks early",
+                     "link": "https://example.org/a",
+                     "meta": "Hacker News · 812 points · 340 comments · example.org"},
+                    {"title": "Ein sehr langer Titel über Rechenzentren, Energie und "
+                              "die Frage, wer die Netze bezahlt, wenn alle gleichzeitig "
+                              "trainieren wollen …",
+                     "link": "https://example.org/b", "meta": "Techmeme · 3h ago"}],
+                "Japan": [
+                    {"title": "Suzuki to launch robotic cart business — 東京 pilot",
+                     "link": "https://example.org/c", "meta": "Nikkei Asia"}],
+            },
+            "missing": ["Sifted"], "count": 3,
+            "since": dt.datetime(2026, 9, 10, 5, 0, tzinfo=dt.timezone.utc),
+        },
     },
 }
 

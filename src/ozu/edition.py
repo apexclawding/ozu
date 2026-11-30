@@ -12,6 +12,8 @@ better-shaped documents, and a pipeline that says which ones are dead.
 the next few actions, what waits on a decision), then carries what the ink
 became since last evening, any Build result that landed and the research
 briefs that arrived overnight (named; they travel as their own documents).
+With OZU_NEWS_FEEDS set it also carries "Tech, last 24h" (`news.py`):
+headlines from the owner's feeds, chosen by rule, never a reason to send.
 **Evening** (20:00) carries the day's ink, results, the Learn sheet, the
 weekly digest and the wiki sheet on Sundays, and asks which line of that
 morning's brief was used. **Extra** is the same shape on demand (`ozu edition extra`)
@@ -340,6 +342,15 @@ def gather(con, kind: str, today: dt.date) -> dict | None:
     if kind == "morning":
         from . import brief
         data["brief"] = brief.gather(con, today)
+    data["news"] = None
+    if kind == "morning":
+        # Decorates a Morning; never makes one (news.py). A broken feed
+        # file or parser is a missing page, never a missing edition.
+        from . import news
+        try:
+            data["news"] = news.gather()
+        except Exception as e:  # noqa: BLE001
+            log.warning("tech headlines skipped: %s", e)
     data["ask_morning"] = kind == "evening" and bool(con.execute(
         "SELECT 1 FROM delivered WHERE kind='morning' AND sent_on=?",
         (today.isoformat(),)).fetchone())
