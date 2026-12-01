@@ -43,7 +43,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import brand, canonical_topic, get_config, incoming_prefix_re
-from . import agent, db, digest_pdf, edition, indexer, okf, send_kindle, vault
+from . import agent, db, delivery, digest_pdf, indexer, okf, vault
 
 log = logging.getLogger("ozu.builds")
 
@@ -796,9 +796,7 @@ def _send_proposal_pdf(build: dict) -> None:
             "proposal": proposal_of(build), "history": history_of(build),
             "date": dt.date.today().isoformat(),
         }, pdf)
-        if send_kindle.send_pdf(pdf):
-            edition.record(db.connect(cfg.db_path), pdf.stem, "build",
-                           build_id=bid, rev=rev)
+        delivery.send(pdf, "build", build_id=bid, rev=rev, source=bid)
     except Exception:
         log.warning("proposal PDF/send failed for %s; the Build note is in "
                     "the vault", bid, exc_info=True)
@@ -1362,11 +1360,9 @@ def simulate(note_id: str) -> Path:
         "history": f"### r1 proposed — {dt.date.today().isoformat()} (simulated)",
         "date": dt.date.today().isoformat(),
     }, pdf)
-    sent = send_kindle.send_pdf(pdf)
-    if sent:
-        # recorded as `simulate`, so the next edition lists it as dead: a
-        # simulated document has nothing behind it to keep it for
-        edition.record(con, pdf.stem, "simulate", build_id=bid)
+    # recorded as `simulate`, so the next edition lists it as dead: a
+    # simulated document has nothing behind it to keep it for
+    sent = bool(delivery.send(pdf, "simulate", build_id=bid, con=con))
     log.info("simulated proposal %s from %s → %s (sent=%s)",
              bid, note_id, pdf, sent)
     return pdf

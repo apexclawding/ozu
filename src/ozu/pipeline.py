@@ -17,6 +17,12 @@ Commands:
            one edition now (the timers run morning 07:00, evening 20:00;
            one of each per day unless --force). `mail` = `edition extra`.
            `edition delete-list` prints what is finished with on the device.
+  library  every version sent and every copy returned, by thread:
+           `library list [kind]`, `library show <thread>`,
+           `library backfill [--dry-run]` (copy the documents sent before the
+           library existed; once, idempotent), `library backfill --notebooks`
+           (each raw/ export as a version of its notebook), `library reindex`,
+           `library build [--out DIR]` (the static site, docs/library.md)
   tick     pull → ingest → process → builds (the 5-minute paper loop)
   builds   list Builds; `builds run` the builds phase now;
            `builds simulate --note <id>` a proposal PDF without a vision call;
@@ -77,10 +83,10 @@ def _tick() -> None:
     cost the stages after it. No mail here since 2026-09-11: what the ink
     became waits for the next edition (edition.py), only Build proposals
     still leave within the tick."""
-    from . import builds, ingest, understand
+    from . import builds, delivery, ingest, understand
     logger = logging.getLogger("ozu")
     try:
-        ingest.pull()
+        delivery.collect()
     except Exception as e:
         logger.warning("pull failed, tick continues: %s", e)
     ingest.ingest()
@@ -111,8 +117,9 @@ def _nightly(cfg, agent, builds, indexer, ingest, understand, vault) -> None:
     logger = logging.getLogger("ozu")
     if vault.sync_from_origin(cfg.vault_dir):
         indexer.rebuild()  # files changed offsite; the db derives from them
+    from . import delivery
     try:
-        ingest.pull()
+        delivery.collect()
     except Exception as e:  # Drive down ≠ lose the run; process what we have
         logger.warning("pull failed, continuing: %s", e)
     ingest.ingest()
@@ -145,7 +152,77 @@ def _nightly(cfg, agent, builds, indexer, ingest, understand, vault) -> None:
         board.run_if_due()
     except Exception:
         logger.warning("board run failed, run continues", exc_info=True)
+    try:  # the library site: a full build sweeps stale and newly walled
+        from . import library_page   # threads; with nothing new it writes nothing
+        library_page.build()
+    except Exception:
+        logger.warning("library page build failed, run continues", exc_info=True)
     _catch_up(logger)
+
+
+def _library(cfg, args: list[str]) -> None:
+    """`ozu library …`: the read API printed, and the back-fill."""
+    import datetime as _dt
+    from . import edition, library
+    sub = args[0] if args else "list"
+    con = db.connect(cfg.db_path)
+    if sub == "list":
+        for t in library.list_threads(con, kind=args[1] if len(args) > 1 else None):
+            print(f"{t['id']:<36} {t['kind']:<9} {t['status']:<10} "
+                  f"v{t['versions']} r{t['returns']}  {t['title']}")
+    elif sub == "show" and len(args) > 1:
+        t = library.get_thread(args[1], con)
+        if t is None:
+            print(f"no thread {args[1]!r}")
+            sys.exit(1)
+        print(f"{t['id']}  {t['kind']}  {t['status']}  {t['title']}")
+        for v in t["versions"]:
+            print(f"  v{v['n']}  {v['sent_on']}  {v['status']:<10} {v['name']}"
+                  + (f"  new {v['new_pages']} changed {v['changed_pages']}"
+                     if "new_pages" in v else ""))
+        for r in t["returns"]:
+            print(f"  return {r['received_on']} on v{r.get('version', '?')}  {r['file']}")
+        if t["walled_returns"]:
+            print(f"  and {t['walled_returns']} walled return(s), not kept")
+    elif sub == "backfill" and "--notebooks" in args[1:]:
+        from . import ingest
+        with hold_lock(wait=True) as held:
+            assert held
+            rep = library.file_exports(con, ingest.notebook_exports(cfg))
+        print(f"{rep['exports']} notebook export(s): {rep['versions']} new "
+              f"version(s), {rep['folded']} already in the library or "
+              f"unchanged, {rep['walled']} walled, {rep['failed']} failed")
+    elif sub == "backfill":
+        dry = "--dry-run" in args[1:]
+        with hold_lock(wait=True) as held:
+            assert held
+            edition.ensure_ledgers(con)
+            rep = library.backfill(con, dry_run=dry)
+        verb = "would file" if dry else "filed"
+        print(f"{rep['rows']} delivered row(s): {verb} {rep['resolved']}, "
+              f"{rep['already']} already in the library")
+        for reason, names in rep["missing"].items():
+            print(f"missing, {reason}: {len(names)}")
+            if reason == library.MISSING_WALLED:
+                continue          # counted, never named (the wall)
+            for n in names:
+                print(f"    {n}")
+    elif sub == "build":
+        from . import library_page
+        out = Path(args[args.index("--out") + 1]) if "--out" in args[1:-1] else None
+        try:
+            rep = library_page.build(out, con)
+        except library_page.BuildBusy as e:
+            print(f"library site: not built: {e}")
+            sys.exit(1)
+        print(f"library site: {rep.line()}")
+    elif sub == "reindex":
+        print(f"{library.reindex(con)} ledger row(s) changed; "
+              f"{library.refresh_status(con, _dt.date.today())} thread(s) restatused")
+    else:
+        print("usage: ozu library [list [kind] | show <thread> | "
+              "backfill [--dry-run | --notebooks] | reindex | build [--out DIR]]")
+        sys.exit(1)
 
 
 def main() -> None:
@@ -165,8 +242,9 @@ def main() -> None:
         db.connect(cfg.db_path)
         print(f"Initialized {cfg.home}, {cfg.vault_dir}")
     elif cmd == "pull":
-        from . import ingest
-        ingest.pull()
+        from . import delivery
+        for path in delivery.collect():
+            print(path)
     elif cmd == "ingest":
         from . import ingest
         ingest.ingest()
@@ -253,6 +331,8 @@ def main() -> None:
             assert held
             print("sent" if edition.send(kind, day, force="--force" in sys.argv)
                   else "nothing sent")
+    elif cmd == "library":
+        _library(cfg, sys.argv[2:])
     elif cmd == "tick":
         with hold_lock() as held:
             if not held:

@@ -167,6 +167,9 @@ ozu learn probe <list>   can this server read these links? (reads, writes nothin
 ozu wiki                 wiki status; `wiki run` now; `wiki requeue [--all]`
 ozu builds               list Builds; `builds split|reset|simulate`
 ozu index                rebuild the database from the Markdown, any time
+ozu library              every version sent and copy returned (docs/library.md);
+                         `library show <thread>`, `library backfill [--dry-run]`,
+                         `library backfill --notebooks` (raw/ exports as versions)
 ozu requeue error        re-read pages that failed
 ozu okf check            vault conformance gate (Open Knowledge Format)
 ozu lint [folder]        read-only lint of the learning loop (default topics/learning)
@@ -213,7 +216,7 @@ on the machine it needs.
 
 The vault is plain Markdown in git, an [Open Knowledge Format](docs/okf.md)
 bundle you can open in Obsidian. Over MCP, Claude gets `search_notes`,
-`get_note`, `graph_neighbors`, `timeline`, `open_actions` and `capture`
+`get_note`, `graph_neighbors`, `timeline`, `open_actions`, `library` (the documents sent to the reader and the copies that came back) and `capture`
 (writing a note back from any conversation).
 
 ```json

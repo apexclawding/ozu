@@ -337,8 +337,8 @@ claude mcp add ozu -s user -- ssh their-server "cd ~/ozu && exec .venv/bin/ozu m
 ```
 
 Then in any project: "what did I write about the garden?" Claude gets
-`search_notes`, `get_note`, `graph_neighbors`, `timeline`, `open_actions`
-and `capture`.
+`search_notes`, `get_note`, `graph_neighbors`, `timeline`, `open_actions`,
+`library` (what was sent to the reader, and what came back) and `capture`.
 
 Claude.ai (web and phone) needs HTTPS: a domain, a TLS proxy in front of
 loopback (`deploy/caddy-mcp.conf`), `OZU_MCP_TOKEN` and `OZU_MCP_PUBLIC_URL`

@@ -125,9 +125,11 @@ CREATE TABLE IF NOT EXISTS learn_sheet (
 );
 
 -- Every document that reached the device, by the name the library shows:
--- the ledger the "Safe to delete" list is computed from (edition.py). A
--- row is written only after Send-to-Kindle accepted the file. `dead_on` is
+-- the ledger the "Safe to delete" list is computed from (library.py). A
+-- row is written only after the transport accepted the file. `dead_on` is
 -- the day the list first named it. A LEDGER: `ozu index` must not drop it.
+-- `thread`/`version` point at the copy in the library; they are derived
+-- from its thread.md files (`ozu library reindex`) and NULL until filed.
 CREATE TABLE IF NOT EXISTS delivered (
     name TEXT PRIMARY KEY,                    -- file stem, e.g. "<brand> Morning 2026-09-11"
     kind TEXT NOT NULL,                       -- morning|evening|extra|build|research|simulate|mail|learn|digest|result
@@ -135,7 +137,9 @@ CREATE TABLE IF NOT EXISTS delivered (
     build_id TEXT,                            -- build/result/simulate rows
     rev INTEGER,                              -- build rows
     dead_on TEXT,
-    reason TEXT
+    reason TEXT,
+    thread TEXT,                              -- library thread id
+    version INTEGER                           -- v<n> within that thread
 );
 
 -- The wiki ledger (wiki.py): every note that has been offered to a wiki run,
@@ -207,6 +211,13 @@ def _migrate(con: sqlite3.Connection) -> None:
     if "kind" not in have_receipts:
         con.execute("ALTER TABLE receipts ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
         con.commit()
+    # delivered is a LEDGER as well: the library's pointers are added in
+    # place and start NULL; `ozu library backfill` fills them for old rows.
+    have_delivered = {r["name"] for r in con.execute("PRAGMA table_info(delivered)")}
+    for col, decl in (("thread", "TEXT"), ("version", "INTEGER")):
+        if col not in have_delivered:
+            con.execute(f"ALTER TABLE delivered ADD COLUMN {col} {decl}")
+            con.commit()
 
 
 def get_meta(con, key: str) -> str | None:

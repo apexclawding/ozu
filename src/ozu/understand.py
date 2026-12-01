@@ -328,8 +328,11 @@ def _check_ticks(con, page, completions: list[str]) -> list[str]:
     close an action. Both come back on paper as the open line with the
     reason, so a second tick settles it. Where the check has no opinion —
     no sent copy, a page that does not line up, no printed box — the
-    completions pass through untouched, exactly as before."""
-    sent = ink.sent_copy(page["notebook"], get_config().sent_dirs)
+    completions pass through untouched, exactly as before. The copy is the
+    one the skip decision used (`ingest.sent_copy`): the exact version
+    the library resolves, else the folder search."""
+    from .ingest import sent_copy
+    sent = sent_copy(con, page["notebook"])
     ticks = ink.locate(sent, Path(page["pdf_path"]), page["page_no"]) if sent else None
     if not ticks:
         return completions

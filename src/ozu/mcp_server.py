@@ -58,7 +58,7 @@ def _tool(fn):
 # class is recorded per *registered* name, by register_tool, and in OAuth
 # mode the server refuses to start if any registered tool has no class.
 READ_TOOLS = frozenset({"search_notes", "get_note", "graph_neighbors", "timeline",
-                        "open_actions"})
+                        "open_actions", "library"})
 ACCESS = ("read", "write")
 
 
@@ -226,6 +226,66 @@ def open_actions() -> list[dict]:
         " WHERE a.done=0 AND n.vault='personal' ORDER BY a.created DESC"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+LIBRARY_LIMIT_MAX = 100
+# Per-version fields the read API gives (library.get_thread): a Build's `rev`,
+# and for a notebook export its page detail. Shown when present, absent when
+# not. `file` is always shown, and is None for a version that holds a walled
+# page: the path of such a version is never exposed.
+_VERSION_EXTRAS = ("rev", "pages", "new_pages", "changed_pages", "notes",
+                   "walled_pages")
+
+
+def _rel(path: str | None) -> str | None:
+    """A library path relative to the library root, or None: never the
+    absolute path on the box."""
+    from . import library
+    try:
+        return Path(path).relative_to(library.root()).as_posix() if path else None
+    except ValueError:
+        return None
+
+
+@_tool
+def library(thread: str = "", kind: str = "", query: str = "", limit: int = 20) -> dict:
+    """The library of documents sent to the reading device. Without `thread`:
+    a list of threads (id, kind, title, status, versions, returns, updated),
+    filtered by `kind` (edition, build, notebook, research...) and `query` (a
+    case-insensitive substring of a title or device name). With `thread`: its
+    numbered versions (sent date, device name, status, Build rev) and the
+    annotated copies that came back. Text only, never the PDFs."""
+    from . import library as lib
+    limit = max(1, min(int(limit or 20), LIBRARY_LIMIT_MAX))
+    con = _con()
+    if thread:
+        # Unknown, malformed and walled ids get the same answer.
+        t = lib.get_thread(thread.strip(), con)
+        if t is None:
+            return {"error": f"Thread {thread} not found."}
+        versions = []
+        for v in t["versions"]:
+            row = {"n": v["n"], "sent_on": v.get("sent_on"), "name": v.get("name"),
+                   "status": v.get("status"), "file": _rel(v.get("file"))}
+            row.update({k: v[k] for k in _VERSION_EXTRAS if v.get(k) is not None})
+            if "notes" in row:      # JSON keys are strings; say so here
+                row["notes"] = {str(p): ids for p, ids in row["notes"].items()}
+            versions.append(row)
+        returns = [{"received_on": r.get("received_on"), "version": r.get("version"),
+                    "sha": str(r.get("sha256") or "")[:8], "file": _rel(r.get("file"))}
+                   for r in t["returns"]]
+        return {"id": t["id"], "kind": t["kind"], "title": t["title"],
+                "status": t["status"], "created": t["created"], "updated": t["updated"],
+                "versions": versions, "returns": returns}
+    rows = lib.list_threads(con, kind=kind.strip() or None)
+    q = query.strip().lower()
+    if q:
+        # the summary already carries every device name: no thread is opened
+        rows = [r for r in rows if q in " ".join(
+            str(x) for x in [r["title"], r["id"], *r["names"]]).lower()]
+    rows = [{k: v for k, v in r.items() if k not in ("names", "cover")}
+            for r in rows]
+    return {"count": len(rows), "threads": rows[:limit], "truncated": len(rows) > limit}
 
 
 @_tool

@@ -277,7 +277,8 @@ exist:
   never issued over OAuth (registration and `/authorize` accept only
   `vault:read`).
 - `vault:read` — only tools registered with access `"read"`:
-  `search_notes`, `get_note`, `graph_neighbors`, `timeline`, `open_actions`
+  `search_notes`, `get_note`, `graph_neighbors`, `timeline`, `open_actions`,
+  `library`
   (`mcp_server.READ_TOOLS`). Anything else, `capture` included, is refused.
 
 Each tool's access class is recorded under the name it is **registered**

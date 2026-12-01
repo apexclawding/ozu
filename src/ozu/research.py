@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import brand, get_config
 from .indexer import _parse_frontmatter
-from . import agent, db, digest_pdf, edition, send_kindle, vault
+from . import agent, db, delivery, digest_pdf, vault
 
 log = logging.getLogger("ozu.research")
 
@@ -62,11 +62,9 @@ def _work_note(note) -> None:
         digest_pdf.build_research_pdf(
             title=note["title"], source_id=note["id"], topic=note["topic"],
             report=report, out_path=pdf_path)
-        sent = send_kindle.send_pdf(pdf_path)
-        if sent:
-            # named in the ledger: a brief is kept on the device for thirty
-            # days, then the edition's delete list names it
-            edition.record(db.connect(cfg.db_path), pdf_path.stem, "research")
+        # named in the ledger: a brief is kept on the device for thirty
+        # days, then the edition's delete list names it
+        sent = bool(delivery.send(pdf_path, "research", source=note["id"]))
     except Exception:  # the brief is already safe; delivery is best-effort
         log.warning("research PDF/send failed for %s; brief is in the vault",
                     note["id"], exc_info=True)

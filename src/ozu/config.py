@@ -236,6 +236,17 @@ class Config:
             self.builds_dir, self.editions_dir, self.research_dir,
             self.mail_dir, self.learn_dir, self.digest_dir,
         ]
+        # The library (library.py, docs/library.md): every version of every
+        # document sent, and every annotated copy that came back, kept by
+        # thread outside the vault. OZU_LIBRARY_SOURCES names *more* folders
+        # the one-time back-fill copies sent PDFs from — a deployment whose
+        # older documents were written somewhere else lists that folder here
+        # rather than in code. The sent folders are always searched first.
+        self.library_dir = Path(os.environ.get(
+            "OZU_LIBRARY_DIR", str(self.home / "library"))).expanduser()
+        more = [Path(p.strip()).expanduser() for p in
+                os.environ.get("OZU_LIBRARY_SOURCES", "").split(",") if p.strip()]
+        self.library_sources = list(dict.fromkeys([*self.sent_dirs, *more]))
 
         # MCP over HTTP. The token is the only thing between the graph and
         # whoever can reach the port, so `ozu mcp --http` refuses to start
