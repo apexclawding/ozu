@@ -299,14 +299,18 @@ A notebook version also carries, from its sidecar and the db:
     "notes": {5: ["20261102-x"], 12: ["20261102-y"]},  # per new/changed page:
                                    #   personal-vault notes it produced
     "walled_pages": 0,             # walled pages in this version (a count)
-    "file": "…/v3.pdf" | None}     # None when walled_pages > 0
+    "file": "…/v3.pdf" | None}     # None until every page is read, and
+                                   #   for good when walled_pages > 0
 ```
 
 `notes` keys are page numbers (ints; they become strings in JSON), and a
 page that has not been read yet has no entry. A walled page is never listed
 in `new_pages`, `changed_pages` or `notes`. A version that holds a walled
 page has `file: None`, because its bytes carry that page: a page or tool must
-not render or link it. A version without a sidecar has none of these keys.
+not render or link it. The wall fails closed: a version is also `file: None`
+while any of its pages is unread or failed (an export is filed when it is
+queued, before the vision pass decides its pages' vault), and when it has no
+sidecar to check against. A version without a sidecar has none of these keys.
 
 Both read only `thread.md` files, sidecars and the db (opened from the
 config when `con` is None). Both enforce the wall and re-derive statuses. A malformed or
@@ -400,7 +404,7 @@ img/  files/  .cache/ covers and overlays, the PDFs, what was already worked out
   before it, and the notes filed from them, read straight from the read API
   (`pages`, `new_pages`, `changed_pages`, `notes`, `walled_pages`; see (c)
   above). The page computes nothing of its own. A version without a sidecar
-  says nothing. A version with `file: None` (it holds a walled page) gets no
+  says nothing. A version with `file: None` (a walled or unread page) gets no
   PDF link and no cover, and the walled page is in no list.
 - **The wall.** Only threads `get_thread` returns are written. A page whose
   note is not in the personal vault has no overlay, no entry and no cache line.

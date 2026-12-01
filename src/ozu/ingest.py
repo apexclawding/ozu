@@ -162,15 +162,10 @@ def _clean_pages(cfg, pdf: Path, notebook: str,
 def _settled(con, hashes: list[str]) -> bool:
     """Every page has an outcome a wall check can trust: read, or filed as
     carrying no ink. A page still queued, or one that failed, has not been
-    classified, so its document cannot yet be known to be outside the wall."""
-    want = set(hashes)
-    if not want:
-        return False
-    got = {r["sha256"]: r["status"] for r in con.execute(
-        f"SELECT sha256, status FROM pages WHERE sha256 IN "
-        f"({','.join('?' * len(want))})", list(want))}
-    return want <= got.keys() and all(
-        st in ("processed", "skipped") for st in got.values())
+    classified, so its document cannot yet be known to be outside the wall.
+    The same rule gates a notebook version's file (`library._unsettled`)."""
+    from . import library
+    return not library._unsettled(con, hashes)
 
 
 def _file_return(con, pdf: Path, notebook: str, hashes: list[str],

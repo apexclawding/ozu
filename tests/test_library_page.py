@@ -274,8 +274,11 @@ def test_a_notebook_version_with_a_walled_page_has_no_pdf_no_cover_and_no_page(l
 
     export(1, [11, 12])
     hs = export(2, [11, 12, 13])          # page 3 is new in v2
+    for i, h in enumerate(hs[:2], 1):     # every page read: v1 is served
+        db.enqueue_page(con, h, "/x.pdf", "Walled Book", i, "/x.png",
+                        status="processed")
     pid = db.enqueue_page(con, hs[2], "/x.pdf", "Walled Book", 3, "/x.png",
-                          kind="annotation")
+                          status="processed")
     db.upsert_note(con, note_id="20260905-employer", vault="work", path="/x/e.md",
                    title="Employer thing", topic="t", summary="s", tags=[],
                    created="2026-09-05", body="b", needs_review=False, source_page=pid)
@@ -290,3 +293,4 @@ def test_a_notebook_version_with_a_walled_page_has_no_pdf_no_cover_and_no_page(l
     assert "v2.pdf" not in page
     assert not (site / "files" / "notebook-walled-book" / "v2.pdf").exists()
     assert "2 pages" in page              # v2: three pages, one walled
+

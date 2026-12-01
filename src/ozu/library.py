@@ -498,20 +498,50 @@ def _export_shas(folder: Path) -> set[str]:
     return out
 
 
+def _unsettled(con, hashes: list[str]) -> bool:
+    """True unless every page has been read or filed as blank: a page still
+    queued, or one that failed, has not been through the wall yet."""
+    want = list(dict.fromkeys(hashes))
+    got: dict[str, str] = {}
+    for i in range(0, len(want), 500):
+        chunk = want[i:i + 500]
+        got.update((r["sha256"], r["status"]) for r in con.execute(
+            f"SELECT sha256, status FROM pages WHERE sha256 IN "
+            f"({','.join('?' * len(chunk))})", chunk))
+    return not want or any(got.get(h) not in ("processed", "skipped")
+                           for h in want)
+
+
 def _notebook_detail(folder: Path, versions: list[dict], con) -> None:
     """Add to each notebook version, in place, what its sidecar and the
     `pages` ledger know: `pages` (count), `new_pages` and `changed_pages`
     (page numbers against the version before), `notes` ({page number:
     [note ids]} for those pages, personal vault only) and `walled_pages`
     (a count). A walled page is never listed or linked, and a version that
-    carries one has no `file`: its bytes hold the walled page. A version
-    without a sidecar gets none of these keys."""
+    carries one has no `file`: its bytes hold the walled page.
+
+    The wall fails closed. A version is served with its `file` only when
+    every one of its pages has been read (or filed as blank) and none is
+    walled: an export is filed the moment it is queued, before the vision
+    pass has decided which vault its pages belong to, and a version without
+    a sidecar cannot be checked at all. Such a version also gets none of
+    the page keys (no sidecar) or keeps them (unread pages are simply not
+    in `notes` yet)."""
     prev: list[str] | None = []        # [] before v1; None once unknown
     for v in versions:
         side = _sidecar(folder, v["n"])
         pages = [str(h) for h in side.get("pages") or []] if side else None
-        if pages is None or prev is None:
+        if pages is None:
+            v["file"] = None           # nothing to check the wall against
+            prev = None
+            continue
+        if con is None or _unsettled(con, pages):
+            v["file"] = None
+        if prev is None:               # no version before to compare with
             prev = pages
+            walled_set = walled_pages(con, pages)
+            if walled_set:
+                v["file"] = None
             continue
         new, changed = _page_changes(pages, prev)
         prev = pages

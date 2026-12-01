@@ -75,7 +75,9 @@ def test_exports_of_a_notebook_are_versions_of_one_thread(env, monkeypatch):
         (1, "export", "superseded", "2026-09-21"),
         (2, "export", "live", "2026-09-23")]
     v1, v2 = t["versions"]
-    assert Path(v1["file"]).read_bytes() == (env.raw_dir / "Inbox  - Kindle.pdf").read_bytes()
+    folder = env.library_dir / "notebook" / THREAD
+    assert (folder / "v1.pdf").read_bytes() == (env.raw_dir / "Inbox  - Kindle.pdf").read_bytes()
+    assert v1["file"] is None, "not served before the wall has read its pages"
     assert (v1["new_pages"], v1["changed_pages"]) == ([1, 2], [])
     assert (v2["new_pages"], v2["changed_pages"]) == ([3], [2])
     assert (v2["page_count"], v2["new_count"], v2["changed_count"]) == (3, 1, 1)
@@ -156,6 +158,68 @@ def test_a_walled_page_in_a_personal_notebook_is_never_listed(env, monkeypatch):
     v1 = library.get_thread(THREAD)["versions"][0]
     assert v1["new_pages"] == [1, 3] and sorted(v1["notes"]) == [1, 3]
     assert v1["walled_pages"] == 1 and v1["file"] is None
+
+
+def test_a_version_is_served_only_once_the_wall_has_read_every_page(
+        env, monkeypatch, tmp_path):
+    """An export is filed the moment ingest queues its pages, before the
+    vision pass has decided which vault they belong to. Until then neither
+    the read API nor the site may serve its bytes or a cover of page 1, which
+    may be the very page that turns out to be walled. A version whose
+    sidecar is gone cannot be checked, and is not served either — nor is
+    the one after it, which has nothing to be compared with."""
+    from ozu import ingest, library, library_page, understand
+    export(env.raw_dir / "Inbox  - Kindle.pdf", ["theirs", "mine"],
+           mtime=1_790_000_000)
+    ingest.ingest()                                 # page 1 queued, unread
+    v1 = library.get_thread(THREAD)["versions"][0]
+    assert v1["file"] is None
+    site = tmp_path / "site"
+    library_page.build(site)
+    assert not list(site.glob("files/**/*.pdf")) and not list(site.glob("img/*.jpg"))
+
+    def read(image, notebook, page_no, **k):
+        note = dict(MOCK_RESULT["notes"][0], slug=f"idea-on-page-{page_no}")
+        return dict(MOCK_RESULT, work_flag=page_no == 1, notes=[note])
+    monkeypatch.setattr(understand, "analyze_page", read)
+    understand.process_pending()
+    library_page.build(site)
+    assert library.get_thread(THREAD)["versions"][0]["file"] is None
+    assert not list(site.glob("files/**/*.pdf")) and not list(site.glob("img/*.jpg"))
+
+    # a personal notebook, fully read: served. Then its v1 sidecar goes
+    # missing: v1 cannot be checked, and v2 has no version to compare with,
+    # but its own pages are still checked and it is still served.
+    export(env.raw_dir / "Ideas  - Kindle.pdf", ["one"], mtime=1_790_000_000)
+    export(env.raw_dir / "Ideas  - Kindle (1).pdf", ["one", "two"], mtime=1_790_100_000)
+    monkeypatch.setattr(understand, "analyze_page",
+                        lambda *a, **k: dict(MOCK_RESULT))
+    ingest.ingest()
+    understand.process_pending()
+    v1, v2 = library.get_thread("notebook-ideas")["versions"]
+    assert v1["file"] and v2["file"]
+    (env.library_dir / "notebook" / "notebook-ideas" / "v1.pages.json").unlink()
+    v1, v2 = library.get_thread("notebook-ideas")["versions"]
+    assert v1["file"] is None and v2["file"]
+
+
+def test_a_version_after_a_lost_sidecar_is_still_checked_for_the_wall(env, monkeypatch):
+    """The version after a sidecar-less one has nothing to be compared with,
+    which once also skipped its wall check and served its bytes."""
+    from ozu import ingest, library, understand
+    export(env.raw_dir / "Inbox  - Kindle.pdf", ["mine"], mtime=1_790_000_000)
+    export(env.raw_dir / "Inbox  - Kindle (1).pdf", ["mine", "theirs"],
+           mtime=1_790_100_000)
+    ingest.ingest()
+
+    def read(image, notebook, page_no, **k):
+        note = dict(MOCK_RESULT["notes"][0], slug=f"idea-{notebook}-{page_no}")
+        return dict(MOCK_RESULT, work_flag=page_no == 2, notes=[note])
+    monkeypatch.setattr(understand, "analyze_page", read)
+    understand.process_pending()
+    (env.library_dir / "notebook" / THREAD / "v1.pages.json").unlink()
+    v1, v2 = library.get_thread(THREAD)["versions"]
+    assert v1["file"] is None and v2["file"] is None
 
 
 def test_backfill_files_raw_without_ledgering_a_page(env, monkeypatch, capsys):

@@ -59,6 +59,10 @@ def lib(tmp_path, monkeypatch):
                    needs_review=False,
                    source_page=db.enqueue_page(con, "h4", "/x.pdf", "Zeta", 4, "/x.png",
                                                kind="annotation"))
+    for h in ("h1", "h2", "h2b"):
+        db.enqueue_page(con, h, "/x.pdf", "Zeta", 1, "/x.png", status="processed")
+    # every page has been read: only then is a version's file served
+    con.execute("UPDATE pages SET status='processed'")
     con.commit()
     for day, hs in (("2026-09-05", ["h1", "h2"]), ("2026-09-06", ["h1", "h2b", "h3"]),
                     ("2026-09-07", ["h1", "h2b", "h3", "h4"])):

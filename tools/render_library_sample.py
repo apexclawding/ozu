@@ -146,7 +146,14 @@ def populate(cfg, con, root: Path) -> dict:
     for n, (day, seeds) in enumerate([("2026-09-03", [1, 2]), ("2026-09-06", [1, 3, 4]),
                                       ("2026-09-10", [1, 3, 5])], 1):
         pdf = make_pdf(src / f"nb{n}.pdf", nb, len(seeds), seeds=seeds)
-        library.file_export(pdf, name=nb, page_hashes=hashes(pdf), arrived_on=day, con=con)
+        hs = hashes(pdf)
+        library.file_export(pdf, name=nb, page_hashes=hs, arrived_on=day, con=con)
+        for i, h in enumerate(hs, 1):     # read: a version is served only then
+            con.execute("INSERT OR IGNORE INTO pages (sha256, pdf_path, notebook,"
+                        " page_no, image_path, kind, status, created_at)"
+                        " VALUES (?, '/x.pdf', ?, ?, '/x.png', 'ink', 'processed', 0)",
+                        (h, nb, i))
+    con.commit()
     facts["notebook"] = "notebook-garden-plans"
 
     # walled: filed while its note was personal, behind the wall since
