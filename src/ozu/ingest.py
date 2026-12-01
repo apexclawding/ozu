@@ -197,8 +197,9 @@ def _file_return(con, pdf: Path, notebook: str, hashes: list[str],
     known.update((sha, sha[:library.WALLED_SEEN_LEN]))
 
 
-def _file_to_library(con, returns) -> None:
-    """After the queue is written: returns into their threads. The library is a view of history; nothing in it
+def _file_to_library(con, returns, exports) -> None:
+    """After the queue is written: returns into their threads, notebook
+    exports into theirs. The library is a view of history; nothing in it
     may stop, or change, what is read, so every failure is logged and
     swallowed here."""
     from . import library
@@ -211,8 +212,32 @@ def _file_to_library(con, returns) -> None:
                 except Exception:  # noqa: BLE001
                     log.warning("library: could not file a return",
                                 exc_info=True)
+        if exports:
+            rep = library.file_exports(con, exports)
+            if rep["versions"]:
+                log.info("library: %d notebook version(s) added",
+                         rep["versions"])
     except Exception:  # noqa: BLE001
         log.warning("library: filing skipped this run", exc_info=True)
+
+
+def notebook_exports(cfg) -> list[tuple[Path, str, list[str]]]:
+    """Every notebook export in raw/ with its page hashes, computed exactly
+    as `ingest` computes them, for `ozu library backfill --notebooks`. It
+    only reads: no page is ledgered, queued or rendered to disk."""
+    out = []
+    for pdf in sorted(cfg.raw_dir.rglob("*.pdf")):
+        notebook = _notebook_name(pdf, cfg.raw_dir)
+        if notebook.lower().startswith(cfg.digest_prefixes):
+            continue
+        try:
+            with fitz.open(pdf) as doc:
+                hashes = [_page_hash(p.get_pixmap(dpi=DPI)) for p in doc]
+        except Exception as e:  # noqa: BLE001 — as ingest: skip, retry later
+            log.warning("cannot open %s: %s", pdf, e)
+            continue
+        out.append((pdf, notebook, hashes))
+    return out
 
 
 def ingest() -> int:
@@ -220,8 +245,9 @@ def ingest() -> int:
     for reading — pages filed as clean by the ink detector are ledgered as
     `skipped` and are not counted, because nothing will read them.
 
-    Then the library (docs/library.md) files each returning document under
-    the version it came back from. That runs after the queue is
+    Then the library (docs/library.md) files what passed through: each
+    returning document under the version it came back from, each notebook
+    export as a version of its notebook. That runs after the queue is
     written and reads only the hashes already computed here."""
     cfg = get_config()
     cfg.ensure_dirs()
@@ -229,6 +255,7 @@ def ingest() -> int:
     _rehash_ledger(con)
     new_pages = skipped = 0
     returns: list[tuple[Path, str, list[str]]] = []
+    exports: list[tuple[Path, str, list[str]]] = []
     for pdf in sorted(cfg.raw_dir.rglob("*.pdf")):
         notebook = _notebook_name(pdf, cfg.raw_dir)
         # A "<brand> " document coming back from the Scribe is our own output,
@@ -285,9 +312,9 @@ def ingest() -> int:
                             str(image_path), ocr_text, kind=kind)
             new_pages += 1
         doc.close()
-        if kind == "annotation":
-            returns.append((pdf, notebook, hashes))
-    _file_to_library(con, returns)
+        (returns if kind == "annotation" else exports).append(
+            (pdf, notebook, hashes))
+    _file_to_library(con, returns, exports)
     log.info("enqueued %d new page(s); %d returning page(s) carried no ink "
              "and were not read", new_pages, skipped)
     return new_pages
