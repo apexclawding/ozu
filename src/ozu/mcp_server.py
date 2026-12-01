@@ -229,9 +229,12 @@ def open_actions() -> list[dict]:
 
 
 LIBRARY_LIMIT_MAX = 100
-# Per-version fields a notebook export may carry (written by ingest): shown
-# when present, silently absent when not.
-_VERSION_EXTRAS = ("rev", "pages_new", "pages_changed", "notes", "note_ids")
+# Per-version fields the read API gives (library.get_thread): a Build's `rev`,
+# and for a notebook export its page detail. Shown when present, absent when
+# not. `file` is always shown, and is None for a version that holds a walled
+# page: the path of such a version is never exposed.
+_VERSION_EXTRAS = ("rev", "pages", "new_pages", "changed_pages", "notes",
+                   "walled_pages")
 
 
 def _rel(path: str | None) -> str | None:
@@ -265,6 +268,8 @@ def library(thread: str = "", kind: str = "", query: str = "", limit: int = 20) 
             row = {"n": v["n"], "sent_on": v.get("sent_on"), "name": v.get("name"),
                    "status": v.get("status"), "file": _rel(v.get("file"))}
             row.update({k: v[k] for k in _VERSION_EXTRAS if v.get(k) is not None})
+            if "notes" in row:      # JSON keys are strings; say so here
+                row["notes"] = {str(p): ids for p, ids in row["notes"].items()}
             versions.append(row)
         returns = [{"received_on": r.get("received_on"), "version": r.get("version"),
                     "sha": str(r.get("sha256") or "")[:8], "file": _rel(r.get("file"))}

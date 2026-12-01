@@ -327,11 +327,13 @@ other read tools and writes nothing.
   substring of a thread's id, title or any of its versions' device names;
   `limit` is clamped to 1..100.
 - With `thread`: `{id, kind, title, status, created, updated, versions,
-  returns}`. A version is `{n, sent_on, name, status, file}` plus `rev`
-  (a Build revision), `pages_new`, `pages_changed`, `notes` or `note_ids`
-  when the version carries them; absent keys are simply absent. A return is
-  `{received_on, version, sha, file}` with the first eight characters of the
-  hash.
+  returns}`. A version is `{n, sent_on, name, status, file}` plus, when it
+  has them, the read API's own names: `rev` (a Build revision) and, for a
+  notebook export, `pages`, `new_pages`, `changed_pages`, `notes` (page
+  number as a string → note ids) and `walled_pages`; absent keys are simply
+  absent. `file` is None for a version that holds a walled page, and no path
+  of such a version is ever given. A return is `{received_on, version, sha,
+  file}` with the first eight characters of the hash.
 - Text only: never PDF bytes, and `file` is relative to the library
   directory, never an absolute path.
 - An unknown, malformed or walled id gets the same answer,

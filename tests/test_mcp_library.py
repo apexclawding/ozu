@@ -46,8 +46,24 @@ def lib(tmp_path, monkeypatch):
     library.add_version(pdf("Ozu Build r2 - Alpha (B-260901-aaaa)"), kind="build",
                         build_id="B-260901-aaaa", sent_on="2026-09-03", rev=2, con=con)
     library.file_return("B-260901-aaaa", 1, pdf("back", "annotated"), received_on="2026-09-04")
-    library.add_version(pdf("Ozu Notebook Zeta"), kind="notebook", name="Zeta",
-                        sent_on="2026-09-05", pages_changed=3, con=con)
+    # a notebook through the real export path: v1 has two pages, v2 changes
+    # page 2 and adds page 3, whose note lives in the personal vault; v3 adds
+    # a page whose note is walled
+    db.upsert_note(con, note_id="20260906-ok", vault="personal", path="/x/o.md", title="t",
+                   topic="t", summary="s", tags=[], created="2026-09-06", body="b",
+                   needs_review=False,
+                   source_page=db.enqueue_page(con, "h3", "/x.pdf", "Zeta", 3, "/x.png",
+                                               kind="annotation"))
+    db.upsert_note(con, note_id=WALLED_NOTE + "2", vault="work", path="/x/w2.md", title="t",
+                   topic="t", summary="s", tags=[], created="2026-09-07", body="b",
+                   needs_review=False,
+                   source_page=db.enqueue_page(con, "h4", "/x.pdf", "Zeta", 4, "/x.png",
+                                               kind="annotation"))
+    con.commit()
+    for day, hs in (("2026-09-05", ["h1", "h2"]), ("2026-09-06", ["h1", "h2b", "h3"]),
+                    ("2026-09-07", ["h1", "h2b", "h3", "h4"])):
+        library.file_export(pdf("zeta-" + day), name="Zeta", page_hashes=hs,
+                            arrived_on=day, con=con)
     # a thread whose note is walled is never filed at all
     library.add_version(pdf("Ozu Research walled"), kind="research", source=WALLED_NOTE,
                         sent_on="2026-09-02", con=con)
@@ -93,8 +109,18 @@ def test_thread_detail_has_versions_returns_and_no_absolute_paths(lib, tmp_path)
     assert str(tmp_path) not in text and "/home" not in text
     assert t["versions"][0]["file"] == "build/B-260901-aaaa/v1.pdf"
     nb = mod.library(thread="notebook-zeta")
-    assert nb["versions"][0]["pages_changed"] == 3
-    assert "pages_new" not in nb["versions"][0]             # absent keys are absent
+    v1, v2, v3 = nb["versions"]
+    assert (v1["pages"], v1["new_pages"], v1["changed_pages"]) == (2, [1, 2], [])
+    assert (v2["pages"], v2["new_pages"], v2["changed_pages"]) == (3, [3], [2])
+    assert v2["notes"] == {"3": ["20260906-ok"]}            # string keys, as in JSON
+    assert v2["walled_pages"] == 0 and v2["file"] == "notebook/notebook-zeta/v2.pdf"
+    assert "rev" not in v2                                  # absent keys are absent
+    assert not ({"pages_new", "pages_changed", "note_ids"} & set(v2))
+    # the version that holds a walled page: no path, no page, no note
+    assert v3["file"] is None and v3["walled_pages"] == 1
+    assert v3["new_pages"] == [] and v3["notes"] == {}
+    assert WALLED_NOTE not in json.dumps(nb)
+    json.dumps(nb)
 
 
 def test_unknown_malformed_and_walled_threads_answer_alike(lib, tmp_path):
