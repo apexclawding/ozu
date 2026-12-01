@@ -234,3 +234,47 @@ unknown id returns None, and ids are validated before any path is built.
 and page references, never PDF bytes, and must be registered as a read
 tool. `ozu library list [kind]` and `ozu library show <thread>` print the
 same data.
+
+## The MCP tool: `library`
+
+```python
+library(thread: str = "", kind: str = "", query: str = "", limit: int = 20)
+```
+
+One read tool (`mcp_server.READ_TOOLS`, so an OAuth `vault:read` session may
+call it), built on `list_threads` and `get_thread`. It opens the db like the
+other read tools and writes nothing.
+
+- Without `thread`: `{"count", "threads", "truncated"}`, newest first, each
+  `{id, kind, title, status, updated, versions, returns}` (the last two are
+  counts). `kind` filters by library kind; `query` is a case-insensitive
+  substring of a thread's id, title or any of its versions' device names;
+  `limit` is clamped to 1..100.
+- With `thread`: `{id, kind, title, status, created, updated, versions,
+  returns}`. A version is `{n, sent_on, name, status, file}` plus `rev`
+  (a Build revision), `pages_new`, `pages_changed`, `notes` or `note_ids`
+  when the version carries them; absent keys are simply absent. A return is
+  `{received_on, version, sha, file}` with the first eight characters of the
+  hash.
+- Text only: never PDF bytes, and `file` is relative to the library
+  directory, never an absolute path.
+- An unknown, malformed or walled id gets the same answer,
+  `{"error": "Thread <id> not found."}`, so the reply says nothing about
+  what exists behind the wall. Walled threads are also absent from the list
+  and from every query.
+
+Example (synthetic):
+
+```json
+{"id": "B-260901-aaaa", "kind": "build", "title": "Ozu Build r2 - Alpha (B-260901-aaaa)",
+ "status": "live", "created": "2026-09-01", "updated": "2026-09-03",
+ "versions": [
+   {"n": 1, "sent_on": "2026-09-01", "name": "Ozu Build r1 - Alpha (B-260901-aaaa)",
+    "status": "superseded", "file": "build/B-260901-aaaa/v1.pdf", "rev": 1},
+   {"n": 2, "sent_on": "2026-09-03", "name": "Ozu Build r2 - Alpha (B-260901-aaaa)",
+    "status": "live", "file": "build/B-260901-aaaa/v2.pdf", "rev": 2}],
+ "returns": [{"received_on": "2026-09-04", "version": 1, "sha": "0a1b2c3d",
+              "file": "build/B-260901-aaaa/returns/2026-09-04-0a1b2c3d.pdf"}]}
+```
+
+Tests: `tests/test_mcp_library.py`.
