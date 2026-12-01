@@ -72,9 +72,9 @@ class Config:
         # returning "<brand> " document is a narrower job — find the ticks, find
         # the directive, transcribe the margin — and on the live corpus
         # Sonnet matched Opus on every one of those at 40 % of the price.
-        self.model = os.environ.get("OZU_MODEL", "claude-opus-5")
+        self.model = os.environ.get("OZU_MODEL", "claude-opus-5-5")
         self.annotation_model = os.environ.get("OZU_ANNOTATION_MODEL",
-                                               "claude-sonnet-5")
+                                               "claude-sonnet-5-5")
         self.max_pages_per_run = int(os.environ.get("OZU_MAX_PAGES_PER_RUN", "40"))
 
         # Reasoning effort per call kind — the two are not the same problem.
@@ -191,7 +191,7 @@ class Config:
         self.run_models = {
             kind: os.environ.get(f"OZU_{kind.upper()}_MODEL", default)
             for kind, default in (("propose", ""), ("research", ""),
-                                  ("learn", "claude-sonnet-5"), ("wiki", ""),
+                                  ("learn", "sonnet"), ("wiki", ""),
                                   ("board", ""))
         }
         # Model tags the owner can write beside @approved, → the CLI ids they
@@ -199,9 +199,9 @@ class Config:
         # Fable run on a real task can legitimately be long; opus/sonnet
         # inherit OZU_CLAUDE_TIMEOUT unless set explicitly.
         self.build_models = {
-            "opus": "claude-opus-5",
-            "sonnet": "claude-sonnet-5",
-            "fable": "claude-fable-5-1",
+            "opus": "opus",      # CLI aliases follow the current model, so they
+            "sonnet": "sonnet",  # never go stale (2026-11-22); Fable has none
+            "fable": "claude-fable-5-2",
         }
         self.build_default_model = "opus"
         self.claude_timeouts = {

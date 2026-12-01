@@ -66,8 +66,8 @@ def test_a_notebook_page_is_read_by_the_strong_model_and_a_return_by_the_cheap_o
     understand.process_pending()
 
     assert sorted(calls) == sorted([env.model, env.annotation_model])
-    assert env.model == "claude-opus-5"
-    assert env.annotation_model == "claude-sonnet-5"
+    assert env.model == "claude-opus-5-5"
+    assert env.annotation_model == "claude-sonnet-5-5"
 
 
 def test_either_model_can_be_overridden_without_touching_code(env, calls, monkeypatch):
@@ -89,7 +89,7 @@ def test_the_journal_line_names_the_model_that_read_the_page(env, calls, caplog)
     with caplog.at_level(logging.INFO, logger="ozu.understand"):
         understand.process_pending()
     read = [r.getMessage() for r in caplog.records if r.getMessage().startswith("read ")]
-    assert read and "on claude-sonnet-5 at effort=high" in read[0], read
+    assert read and "on claude-sonnet-5-5 at effort=high" in read[0], read
 
 
 # --- what the brief says it cost --------------------------------------------
@@ -103,7 +103,7 @@ def test_each_run_kind_asks_for_its_own_model_and_the_defaults_are_deliberate(en
     approved on paper, and research argues against the owner's own notes
     from arbitrary web pages — neither is where to save a usage window."""
     assert env.run_models == {"propose": "", "research": "",
-                              "learn": "claude-sonnet-5", "wiki": "", "board": ""}
+                              "learn": "sonnet", "wiki": "", "board": ""}
 
 
 def test_a_run_model_is_an_env_var_away(monkeypatch, tmp_path):

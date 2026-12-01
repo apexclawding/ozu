@@ -107,7 +107,7 @@ def test_written_note_is_a_conformant_concept_named_by_its_id(env, monkeypatch):
     assert fm["type"] == "Note"
     assert fm["description"] == "Freemium model gated on pantry scanning."
     assert "summary" not in fm
-    assert fm["generated"]["by"] == "ozu/claude-opus-5"
+    assert fm["generated"]["by"] == "ozu/claude-opus-5-5"
     assert fm["generated"]["at"].endswith("Z")
     assert fm["sources"][0]["resource"].startswith("/assets/") and "Inbox p" in fm["sources"][0]["title"]
     assert "status" not in fm                          # confident read: no lifecycle flag

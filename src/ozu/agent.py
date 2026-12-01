@@ -224,7 +224,7 @@ def _run_claude(prompt: str, workdir: Path, allowed_tools: str | None = None,
                 writes: bool = False) -> str:
     """One headless Claude Code run; returns its final report text.
 
-    `model` is a full CLI model id (`claude-fable-5-1`), not a tag — the tag →
+    `model` is a full CLI model id (`claude-fable-5-2`, or an alias such as `opus`), not a tag — the tag →
     id mapping lives in config.build_models and is resolved by the caller, so
     this function never guesses. No model means the CLI's own default, which
     is what every pre-build caller has always used. `timeout` exists because
