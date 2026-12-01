@@ -64,6 +64,8 @@ STATUSES = ("live", "superseded", "finished")
 RESEARCH_KEEP_DAYS = 30
 THREAD_FILE = "thread.md"
 RETURNS = "returns"
+WALLED_SEEN_LEN = 16
+PAGES_SIDECAR = "v{n}.pages.json"
 
 _BUILD_ID = re.compile(r"B-\d{6}-[0-9a-f]{4}")
 _EDITION_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{4}))?\s*$")
@@ -191,7 +193,7 @@ def _all_threads() -> list[tuple[Path, dict]]:
 
 
 _ORDER = ("schema", "id", "kind", "title", "source", "status", "created",
-          "updated", "versions", "returns", "walled_returns")
+          "updated", "versions", "returns", "walled_returns", "walled_seen")
 
 
 def _write_thread(folder: Path, fm: dict) -> None:
@@ -201,6 +203,8 @@ def _write_thread(folder: Path, fm: dict) -> None:
     fields.update({k: v for k, v in fm.items() if k not in fields})
     if not fields.get("walled_returns"):
         fields.pop("walled_returns", None)
+    if not fields.get("walled_seen"):
+        fields.pop("walled_seen", None)
     body = (f"\n# {fields.get('title') or fields['id']}\n\n"
             "Written by the library (docs/library.md). The frontmatter is the\n"
             "record; the PDFs beside this file are never edited.\n")
@@ -300,16 +304,22 @@ def file_return(thread: str, version: int | None, pdf: Path, *,
     annotated on (None when that is unknown). Idempotent on the bytes: the
     same file filed twice is one return. A walled return — `is_walled`, or a
     walled name — is counted on the thread and nothing else: no file, no
-    name. Returns the kept file, or None when nothing was kept."""
+    name. Its count is idempotent on the bytes too, because `ingest` meets
+    the same export on every tick: a short prefix of its hash goes in
+    `walled_seen`, which identifies the bytes without keeping or naming
+    anything. Returns the kept file, or None when nothing was kept."""
     folder = find_thread(thread)
     fm = read_thread(folder) if folder else None
     if fm is None:
         return None
-    if is_walled or (name and walled(name)):
-        fm["walled_returns"] = int(fm.get("walled_returns") or 0) + 1
-        _write_thread(folder, fm)
-        return None
     sha = sha256_of(pdf)
+    if is_walled or (name and walled(name)):
+        seen = [str(s) for s in fm.get("walled_seen") or []]
+        if sha[:WALLED_SEEN_LEN] not in seen:
+            fm["walled_seen"] = [*seen, sha[:WALLED_SEEN_LEN]]
+            fm["walled_returns"] = int(fm.get("walled_returns") or 0) + 1
+            _write_thread(folder, fm)
+        return None
     for r in fm["returns"]:
         if r.get("sha256") == sha:
             return folder / r["file"]
@@ -322,6 +332,203 @@ def file_return(thread: str, version: int | None, pdf: Path, *,
                           "name": name})
     _write_thread(folder, fm)
     return folder / rel
+
+
+def walled_pages(con, page_hashes) -> set[str]:
+    """The page hashes, among `page_hashes`, whose page the wall owns: a
+    note it produced is in the walled vault, or its image was kept there
+    (a walled page that produced no note still leaves its image). Read from
+    the `pages` ledger, the notes index and the walled vault's assets."""
+    hashes = list(dict.fromkeys(page_hashes))
+    if con is None or not hashes:
+        return set()
+    out: set[str] = set()
+    assets = get_config().work_vault_dir / "assets"
+    for i in range(0, len(hashes), 500):
+        chunk = hashes[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        for r in con.execute(
+                f"SELECT p.sha256, p.image_path, EXISTS (SELECT 1 FROM notes n"
+                f" WHERE n.source_page = p.id AND n.vault != 'personal') AS w"
+                f" FROM pages p WHERE p.sha256 IN ({marks})", chunk):
+            if r["w"] or (assets.is_dir() and r["image_path"] and any(
+                    assets.glob(f"*/{Path(r['image_path']).name}"))):
+                out.add(r["sha256"])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# notebooks: every export of a notebook is a version of its thread
+
+def _sidecar(folder: Path, n: int) -> dict | None:
+    """`v<n>.pages.json`: the version's page hashes (`ingest._page_hash`, in
+    page order) and the hashes of every export folded into it. Derived from
+    `v<n>.pdf` and the raw exports, so it can be rebuilt; None when absent."""
+    import json
+    path = folder / PAGES_SIDECAR.format(n=n)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_sidecar(folder: Path, n: int, data: dict) -> None:
+    import json
+    _atomic(folder / PAGES_SIDECAR.format(n=n),
+            (json.dumps(data, indent=1) + "\n").encode())
+
+
+def _page_changes(pages: list[str], prev: list[str] | None
+                  ) -> tuple[list[int], list[int]]:
+    """(new, changed) page numbers, 1-based, of a version against the one
+    before it. A page is unchanged when its hash is anywhere in the previous
+    version (a page moved by an insertion is not new ink); otherwise it is
+    new past the previous page count, changed within it. With no previous
+    version every page is new."""
+    prev = prev or []
+    before = set(prev)
+    new, changed = [], []
+    for i, h in enumerate(pages, start=1):
+        if h in before:
+            continue
+        (new if i > len(prev) else changed).append(i)
+    return new, changed
+
+
+def file_export(pdf: Path, *, name: str, page_hashes: list[str],
+                arrived_on: str | None = None, con=None) -> Ref | None:
+    """File one export of a notebook as the next version of
+    `notebook-<slug>`, and return the version it is (or was folded into).
+
+    An export is folded into the newest version, adding nothing, when its
+    bytes are already a version or were folded before, or when its page
+    hashes are the newest version's: a re-export that changed no page is
+    the same notebook, whatever Amazon's footer and timestamps did to the
+    bytes. Otherwise it becomes a version (`origin: export`, `sent_on` the
+    day it arrived) with its page counts as scalars, and its page hashes go
+    in the `v<n>.pages.json` sidecar beside it. Walled names return None.
+
+    It reads the files only. It never touches `pages`, the dedup or the
+    queue: the caller hands it the hashes it already computed."""
+    if walled(name):
+        return None
+    tid = thread_id("notebook", name)
+    folder = thread_dir("notebook", tid)
+    sha = sha256_of(pdf)
+    pages = [str(h) for h in page_hashes]
+    fm = read_thread(folder)
+    newest = None
+    if fm is not None and fm["versions"]:
+        for v in fm["versions"]:
+            n = int(v["n"])
+            side = _sidecar(folder, n) or {}
+            if v.get("sha256") == sha or sha in (side.get("exports") or []):
+                return Ref("notebook", tid, n, folder / f"v{n}.pdf")
+        newest = max(int(v["n"]) for v in fm["versions"])
+        side = _sidecar(folder, newest)
+        if side is not None and side.get("pages") == pages:
+            side["exports"] = [*(side.get("exports") or []), sha]
+            _write_sidecar(folder, newest, side)
+            return Ref("notebook", tid, newest, folder / f"v{newest}.pdf")
+    prev = (_sidecar(folder, newest) or {}).get("pages") if newest else []
+    new, changed = _page_changes(pages, prev) if prev is not None else (None, None)
+    ref = add_version(pdf, kind="notebook", name=name, sent_on=arrived_on,
+                      origin="export", dedupe=True, con=con,
+                      page_count=len(pages),
+                      new_count=None if new is None else len(new),
+                      changed_count=None if changed is None else len(changed))
+    if ref is not None and ref.version != newest:
+        _write_sidecar(folder, ref.version, {"pages": pages, "exports": [sha]})
+    return ref
+
+
+def file_exports(con, exports) -> dict:
+    """File many exports, oldest first by file mtime, so a notebook's
+    versions number in the order its exports arrived. `exports` is
+    [(pdf, notebook name, page hashes)]. Returns {exports, versions (added),
+    folded, walled, failed}; one bad export never stops the rest."""
+    rep = {"exports": 0, "versions": 0, "folded": 0, "walled": 0, "failed": 0}
+    keyed = []
+    for pdf, name, hashes in exports:
+        try:
+            keyed.append((Path(pdf).stat().st_mtime, str(pdf), Path(pdf), name, hashes))
+        except OSError:
+            rep["failed"] += 1
+    known: dict[Path, set[str]] = {}     # per thread: export hashes filed
+    for mtime, _, pdf, name, hashes in sorted(keyed):
+        rep["exports"] += 1
+        if walled(name):
+            rep["walled"] += 1
+            continue
+        try:
+            folder = thread_dir("notebook", thread_id("notebook", name))
+            if folder not in known:
+                known[folder] = _export_shas(folder)
+            sha = sha256_of(pdf)
+            if sha in known[folder]:      # met on an earlier tick: one hash
+                rep["folded"] += 1
+                continue
+            before = len((read_thread(folder) or {}).get("versions") or [])
+            file_export(pdf, name=name, page_hashes=hashes, con=con,
+                        arrived_on=dt.date.fromtimestamp(mtime).isoformat())
+            after = len((read_thread(folder) or {}).get("versions") or [])
+            known[folder].add(sha)
+        except Exception:  # noqa: BLE001
+            log.warning("library: could not file a notebook export",
+                        exc_info=True)
+            rep["failed"] += 1
+            continue
+        rep["versions" if after > before else "folded"] += 1
+    return rep
+
+
+def _export_shas(folder: Path) -> set[str]:
+    """Every export hash a notebook thread already accounts for: its
+    versions' bytes and the exports folded into them."""
+    fm = read_thread(folder)
+    out: set[str] = set()
+    for v in (fm or {}).get("versions") or []:
+        out.add(str(v.get("sha256")))
+        out.update(str(s) for s in (_sidecar(folder, int(v["n"])) or {})
+                   .get("exports") or [])
+    return out
+
+
+def _notebook_detail(folder: Path, versions: list[dict], con) -> None:
+    """Add to each notebook version, in place, what its sidecar and the
+    `pages` ledger know: `pages` (count), `new_pages` and `changed_pages`
+    (page numbers against the version before), `notes` ({page number:
+    [note ids]} for those pages, personal vault only) and `walled_pages`
+    (a count). A walled page is never listed or linked, and a version that
+    carries one has no `file`: its bytes hold the walled page. A version
+    without a sidecar gets none of these keys."""
+    prev: list[str] | None = []        # [] before v1; None once unknown
+    for v in versions:
+        side = _sidecar(folder, v["n"])
+        pages = [str(h) for h in side.get("pages") or []] if side else None
+        if pages is None or prev is None:
+            prev = pages
+            continue
+        new, changed = _page_changes(pages, prev)
+        prev = pages
+        walled_set = walled_pages(con, pages)
+        bad = {i for i, h in enumerate(pages, start=1) if h in walled_set}
+        new = [i for i in new if i not in bad]
+        changed = [i for i in changed if i not in bad]
+        notes: dict[int, list[str]] = {}
+        want = {pages[i - 1]: i for i in (*new, *changed)}
+        if con is not None and want:
+            marks = ",".join("?" * len(want))
+            for r in con.execute(
+                    f"SELECT p.sha256, n.id FROM pages p JOIN notes n"
+                    f" ON n.source_page = p.id WHERE n.vault = 'personal'"
+                    f" AND p.sha256 IN ({marks}) ORDER BY n.id", list(want)):
+                notes.setdefault(want[r["sha256"]], []).append(r["id"])
+        v.update(pages=len(pages), new_pages=new, changed_pages=changed,
+                 notes=dict(sorted(notes.items())), walled_pages=len(bad))
+        if bad:
+            v["file"] = None
 
 
 # ---------------------------------------------------------------------------
@@ -339,12 +546,14 @@ def _names() -> dict[str, Ref]:
     return out
 
 
-def resolve(con, name: str) -> Ref | None:
+def resolve(con, name: str, *, names: dict[str, Ref] | None = None
+            ) -> Ref | None:
     """The version a returning document came from, by the name it came back
     under (a notebook name: Amazon's `  - Kindle (1)` suffix is stripped).
     Through the ledger first, then the files, then ignoring case — the
     device keeps the case a name was sent in, a hand-typed name may not.
-    `ref.path` is the exact sent bytes."""
+    `ref.path` is the exact sent bytes. `names` is a `_names()` a caller
+    resolving many names in one pass has already read."""
     from .ingest import _KINDLE_SUFFIX_RE
     stem = " ".join(_KINDLE_SUFFIX_RE.sub("", name).split())
     if walled(stem):
@@ -356,11 +565,41 @@ def resolve(con, name: str) -> Ref | None:
         if folder is not None:
             n = int(row["version"])
             return Ref(folder.parent.name, row["thread"], n, folder / f"v{n}.pdf")
-    names = _names()
+    names = _names() if names is None else names
     if stem in names:
         return names[stem]
     folded = {k.casefold(): v for k, v in names.items()}
     return folded.get(stem.casefold())
+
+
+def sent_for(con, notebook: str, dirs) -> tuple[Path | None, Ref | None]:
+    """The copy a returning document is compared with (D-09, D-11): the
+    exact bytes of the version it resolves to, else today's folder search
+    (`ink.sent_copy`) — the fallback for anything the library does not hold
+    (a delivery not yet back-filled, a document another tool sent). Returns
+    (path, ref); `ref` is None when nothing resolved. Never raises: a
+    library that cannot be read must not change how ink is read."""
+    from . import ink
+    ref = None
+    try:
+        ref = resolve(con, notebook)
+    except Exception:  # noqa: BLE001 — the folder search still answers
+        log.warning("library: could not resolve a returning document; "
+                    "using the folder search", exc_info=True)
+    if ref is not None and ref.path.is_file():
+        return ref.path, ref
+    return ink.sent_copy(notebook, dirs), ref
+
+
+def returned_shas() -> set[str]:
+    """Every return already accounted for, kept or walled, by hash (a walled
+    one by its `walled_seen` prefix): lets `ingest` pass over the exports it
+    filed on an earlier tick without resolving them again."""
+    out: set[str] = set()
+    for _, fm in _all_threads():
+        out.update(str(r.get("sha256")) for r in fm["returns"])
+        out.update(str(s) for s in fm.get("walled_seen") or [])
+    return out
 
 
 def reindex(con) -> int:
@@ -509,11 +748,13 @@ def _visible(fm: dict, con) -> bool:
     return not _source_walled(con, fm.get("source"))
 
 
-def _view(folder: Path, fm: dict, by_name: dict) -> dict:
+def _view(folder: Path, fm: dict, by_name: dict, con=None) -> dict:
     _apply(fm, by_name)
     versions = [{**v, "n": int(v["n"]),
                  "file": (folder / f"v{int(v['n'])}.pdf").as_posix()}
                 for v in fm["versions"]]
+    if fm.get("kind") == "notebook" and con is not None:
+        _notebook_detail(folder, versions, con)
     returns = [{**r, "file": (folder / r["file"]).as_posix()}
                for r in fm["returns"]]
     return {"id": str(fm["id"]), "kind": str(fm["kind"]),
@@ -560,8 +801,10 @@ def get_thread(thread: str, con=None, *,
                today: dt.date | None = None) -> dict | None:
     """One visible thread in full: its versions (n, name, sent_on, sha256,
     status, origin, file …) oldest first, its returns (file, version,
-    received_on, sha256, name) and the count of walled returns. None for an
-    unknown, malformed or walled id."""
+    received_on, sha256, name) and the count of walled returns. A notebook
+    version also carries `pages`, `new_pages`, `changed_pages`, `notes`
+    and `walled_pages` (`_notebook_detail`). None for an unknown, malformed
+    or walled id."""
     folder = find_thread(thread)
     fm = read_thread(folder) if folder else None
     if fm is None:
@@ -569,7 +812,7 @@ def get_thread(thread: str, con=None, *,
     con = _db(con)
     if not _visible(fm, con):
         return None
-    return _view(folder, fm, status(con, today or dt.date.today()))
+    return _view(folder, fm, status(con, today or dt.date.today()), con)
 
 
 # ---------------------------------------------------------------------------

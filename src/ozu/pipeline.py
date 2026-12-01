@@ -20,7 +20,8 @@ Commands:
   library  every version sent and every copy returned, by thread:
            `library list [kind]`, `library show <thread>`,
            `library backfill [--dry-run]` (copy the documents sent before the
-           library existed; once, idempotent), `library reindex`
+           library existed; once, idempotent), `library backfill --notebooks`
+           (each raw/ export as a version of its notebook), `library reindex`
   tick     pull → ingest → process → builds (the 5-minute paper loop)
   builds   list Builds; `builds run` the builds phase now;
            `builds simulate --note <id>` a proposal PDF without a vision call;
@@ -170,11 +171,21 @@ def _library(cfg, args: list[str]) -> None:
             sys.exit(1)
         print(f"{t['id']}  {t['kind']}  {t['status']}  {t['title']}")
         for v in t["versions"]:
-            print(f"  v{v['n']}  {v['sent_on']}  {v['status']:<10} {v['name']}")
+            print(f"  v{v['n']}  {v['sent_on']}  {v['status']:<10} {v['name']}"
+                  + (f"  new {v['new_pages']} changed {v['changed_pages']}"
+                     if "new_pages" in v else ""))
         for r in t["returns"]:
             print(f"  return {r['received_on']} on v{r.get('version', '?')}  {r['file']}")
         if t["walled_returns"]:
             print(f"  and {t['walled_returns']} walled return(s), not kept")
+    elif sub == "backfill" and "--notebooks" in args[1:]:
+        from . import ingest
+        with hold_lock(wait=True) as held:
+            assert held
+            rep = library.file_exports(con, ingest.notebook_exports(cfg))
+        print(f"{rep['exports']} notebook export(s): {rep['versions']} new "
+              f"version(s), {rep['folded']} already in the library or "
+              f"unchanged, {rep['walled']} walled, {rep['failed']} failed")
     elif sub == "backfill":
         dry = "--dry-run" in args[1:]
         with hold_lock(wait=True) as held:
@@ -193,7 +204,7 @@ def _library(cfg, args: list[str]) -> None:
               f"{library.refresh_status(con, _dt.date.today())} thread(s) restatused")
     else:
         print("usage: ozu library [list [kind] | show <thread> | "
-              "backfill [--dry-run] | reindex]")
+              "backfill [--dry-run | --notebooks] | reindex]")
         sys.exit(1)
 
 

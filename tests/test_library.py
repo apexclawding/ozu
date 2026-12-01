@@ -202,9 +202,15 @@ def test_a_walled_return_is_counted_never_named_or_kept(env, tmp_path):
     ref = library.add_version(pdf(tmp_path / "Ozu Evening 2026-09-10.pdf"), kind="evening")
     back = pdf(tmp_path / "back.pdf", "work ink")
     assert library.file_return(ref.thread, 1, back, is_walled=True) is None
-    assert library.file_return(ref.thread, 1, back, name="Work standup") is None
+    # ingest meets the same export on every tick: counted once per content
+    assert library.file_return(ref.thread, 1, back, is_walled=True) is None
+    other = pdf(tmp_path / "back2.pdf", "more work ink")
+    assert library.file_return(ref.thread, 1, other, name="Work standup") is None
     t = library.get_thread(ref.thread)
     assert t["returns"] == [] and t["walled_returns"] == 2
+    fm = library.read_thread(ref.path.parent)
+    assert fm["walled_seen"] == [library.sha256_of(back)[:16],
+                                 library.sha256_of(other)[:16]]
     assert not (ref.path.parent / "returns").exists()
     text = (ref.path.parent / "thread.md").read_text()
     assert "standup" not in text.lower() and "work ink" not in text
