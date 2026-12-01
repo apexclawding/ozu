@@ -454,3 +454,18 @@ def test_the_library_lives_where_the_config_says(env, tmp_path, monkeypatch):
     ref = library.add_version(pdf(tmp_path / "Ozu Digest 2026-09-06.pdf"), kind="digest")
     assert ref.path.is_relative_to(tmp_path / "elsewhere")
     assert config.get_config().library_sources[:6] == config.get_config().sent_dirs
+
+
+def test_backfill_counts_a_walled_name_and_never_prints_it(env, capsys):
+    """The CLI prints every name it could not file, so a person can find the
+    file; a walled name is counted and nothing else (invariant 2)."""
+    from ozu import db, edition, pipeline
+    con = db.connect(env.db_path)
+    edition.ensure_ledgers(con)
+    edition.record(con, "Work plan 2026-09-07", "mail", sent_on="2026-09-07")
+    edition.record(con, "Ozu Mail 2026-09-08 0700", "mail", sent_on="2026-09-08")
+    pipeline._library(env, ["backfill"])
+    out = capsys.readouterr().out
+    assert "missing, walled: never filed: 1" in out
+    assert "Work plan" not in out
+    assert "    Ozu Mail 2026-09-08 0700" in out       # an ordinary miss is named

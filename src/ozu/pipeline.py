@@ -203,6 +203,8 @@ def _library(cfg, args: list[str]) -> None:
               f"{rep['already']} already in the library")
         for reason, names in rep["missing"].items():
             print(f"missing, {reason}: {len(names)}")
+            if reason == library.MISSING_WALLED:
+                continue          # counted, never named (the wall)
             for n in names:
                 print(f"    {n}")
     elif sub == "build":
