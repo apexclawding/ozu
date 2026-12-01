@@ -97,7 +97,7 @@ def test_a_page_the_model_refuses_is_still_an_error(env, monkeypatch):
 # --- saying so --------------------------------------------------------------
 
 def test_the_edition_says_what_it_could_not_read(env, monkeypatch, tmp_path):
-    from ozu import db, edition, understand
+    from ozu import db, edition, send_kindle, understand
     seed(env, 2)
     monkeypatch.setattr(understand, "analyze_page", lambda *a, **k:
                         (_ for _ in ()).throw(RuntimeError(CREDIT)))
@@ -115,7 +115,7 @@ def test_the_edition_says_what_it_could_not_read(env, monkeypatch, tmp_path):
     assert trouble["items"][0]["notebook"] == "Inbox"
     assert "not getting through" in trouble["items"][0]["why"]
 
-    monkeypatch.setattr(edition.send_kindle, "send_pdf", lambda p: True)
+    monkeypatch.setattr(send_kindle, "send_pdf", lambda p: True)
     assert edition.send("evening", dt.date.today()) is True
     pdf = env.editions_dir / f"Ozu Evening {dt.date.today().isoformat()}.pdf"
     with fitz.open(pdf) as doc:
@@ -127,7 +127,7 @@ def test_the_edition_says_what_it_could_not_read(env, monkeypatch, tmp_path):
 def test_an_edition_goes_out_for_trouble_alone(env, monkeypatch, tmp_path):
     """An evening with no ink, no result and no sheet sends nothing — unless
     something is stuck, which is exactly the night it must not stay quiet."""
-    from ozu import db, edition, understand
+    from ozu import db, edition, send_kindle, understand
     seed(env, 1)
     monkeypatch.setattr(understand, "analyze_page", lambda *a, **k:
                         (_ for _ in ()).throw(RuntimeError(CREDIT)))
@@ -137,7 +137,7 @@ def test_an_edition_goes_out_for_trouble_alone(env, monkeypatch, tmp_path):
                 ((edition.STALL_HOURS + 1) * 3600,))
     con.commit()
 
-    monkeypatch.setattr(edition.send_kindle, "send_pdf", lambda p: True)
+    monkeypatch.setattr(send_kindle, "send_pdf", lambda p: True)
     edition.ensure_ledgers(con)          # as send() does before it gathers
     assert edition.gather(con, "extra", dt.date.today()) is not None
     assert edition.send("extra") is True

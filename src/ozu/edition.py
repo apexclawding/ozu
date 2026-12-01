@@ -29,17 +29,12 @@ have, plus one new one: `delivered`, every document that reached the device
 by the name the library shows. That table is what the delete list is
 computed from (`ozu edition delete-list`). It is no longer printed: readers
 kept their documents, and a page about the device in every edition was paper
-spent on something nobody did. The rules:
-
-  - a Build revision is dead once a later revision exists, or once the Build
-    is done or dropped (an `error` Build is kept — its page re-arms it);
-  - an edition is dead once a newer edition has been delivered, so the two
-    most recent are the ones on the device;
-  - a research brief is dead after thirty days (it is in the vault and over
-    MCP for good);
-  - every document of a kind that no longer exists as its own document (Ozu
-    Mail, Digest, a Build result, a simulated proposal) is dead
-    on sight — that is the backlog the first edition names in full.
+spent on something nobody did. The rules that decide what is dead live in
+`library.verdicts` — one place for the delete list, the library's thread
+statuses and anything else that asks — and every document of a kind that no
+longer exists as its own document is dead on sight, which is the backlog the
+first edition names in full. Editions leave through `delivery.send`, the one
+door every document takes.
 
 A document is *listed* for a week from the day it became dead, then counted
 ("and 12 older ones") rather than named: the monthly sweep on Amazon's
@@ -55,12 +50,12 @@ import re
 from pathlib import Path
 
 from .config import brand, get_config, incoming_prefix_re
-from . import db, digest_pdf, send_kindle
+from . import db, delivery, digest_pdf, library
 
 log = logging.getLogger("ozu.edition")
 
-KINDS = ("morning", "evening", "extra")
-RESEARCH_KEEP_DAYS = 30
+KINDS = library.EDITION_KINDS
+RESEARCH_KEEP_DAYS = library.RESEARCH_KEEP_DAYS
 DEAD_LIST_DAYS = 7
 
 # Documents delivered by the pre-edition pipeline, by the filenames it used.
@@ -87,23 +82,6 @@ def _build_name() -> re.Pattern:
     the name a document was sent under."""
     return re.compile(rf"^{incoming_prefix_re()}[ \t]+Build[ \t]+r(\d+) - .* \({_ID_PART}\)$",
                       re.IGNORECASE)
-
-
-def _tilde(path: Path) -> str:
-    """A path as printed on paper: the user's home abbreviated to `~`."""
-    home = Path.home()
-    try:
-        return "~/" + path.relative_to(home).as_posix()
-    except ValueError:
-        return str(path)
-
-
-_REASON = {
-    "mail": "an old {brand} Mail — everything on it is in the vault",
-    "digest": "an old digest — the Markdown is in {digest_dir}",
-    "result": "the Build is done — its report is in the Build note",
-    "simulate": "a simulated proposal — nothing behind it",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -148,62 +126,25 @@ def ensure_ledgers(con) -> None:
 
 
 def record(con, name: str, kind: str, *, build_id: str | None = None,
-           rev: int | None = None, sent_on: str | None = None) -> None:
-    """One delivered document. Called only after Send-to-Kindle accepted
-    it — a document that never reached the device must never be listed
-    as safe to delete from it. Any delivery initialises the ledgers, so
-    the backlog is seeded by whichever path runs first after a deploy."""
+           rev: int | None = None, sent_on: str | None = None,
+           thread: str | None = None, version: int | None = None) -> None:
+    """One delivered document. Called only after the transport accepted
+    it (`delivery.send`) — a document that never reached the device must
+    never be listed as safe to delete from it. `thread`/`version` point at
+    the library copy. Any delivery initialises the ledgers, so the backlog
+    is seeded by whichever path runs first after a deploy."""
     ensure_ledgers(con)
     con.execute(
-        "INSERT OR REPLACE INTO delivered (name, kind, sent_on, build_id, rev)"
-        " VALUES (?,?,?,?,?)",
-        (name, kind, sent_on or dt.date.today().isoformat(), build_id, rev))
+        "INSERT OR REPLACE INTO delivered (name, kind, sent_on, build_id, rev,"
+        " thread, version) VALUES (?,?,?,?,?,?,?)",
+        (name, kind, sent_on or dt.date.today().isoformat(), build_id, rev,
+         thread, version))
     con.commit()
 
 
-def dead_documents(con, today: dt.date) -> list[dict]:
-    """Every delivered document that is finished with, by the rules in the
-    module docstring, as {name, kind, reason, dead_on}."""
-    # rowid is delivery order: INSERT OR REPLACE gives a resent name a fresh
-    # one, and two editions on one day (morning, evening) share `sent_on`
-    rows = con.execute("SELECT rowid AS seq, * FROM delivered").fetchall()
-    status = {r["id"]: r["status"] for r in
-              con.execute("SELECT id, status FROM builds")}
-    latest_rev: dict[str, int] = {}
-    for r in rows:
-        if r["kind"] == "build" and r["build_id"] and r["rev"]:
-            latest_rev[r["build_id"]] = max(latest_rev.get(r["build_id"], 0),
-                                            r["rev"])
-    editions = sorted((r for r in rows if r["kind"] in KINDS),
-                      key=lambda r: r["seq"], reverse=True)
-    newest = editions[0]["name"] if editions else None
-    keep_research_after = (today - dt.timedelta(days=RESEARCH_KEEP_DAYS)).isoformat()
-
-    out = []
-    for r in rows:
-        kind, reason = r["kind"], None
-        if kind in KINDS:
-            if r["name"] != newest:
-                reason = "an earlier edition — its ink, if any, has been read"
-        elif kind == "build":
-            st = status.get(r["build_id"] or "")
-            if st == "done":
-                reason = "built — the result is in the edition that reported it"
-            elif st == "dropped":
-                reason = "dropped — nothing was executed"
-            elif r["rev"] and r["rev"] < latest_rev.get(r["build_id"], 0):
-                reason = f"superseded by r{latest_rev[r['build_id']]}"
-        elif kind == "research":
-            if r["sent_on"] <= keep_research_after:
-                reason = (f"a brief older than {RESEARCH_KEEP_DAYS} days — "
-                          f"still in the vault and over MCP")
-        else:
-            reason = _REASON.get(kind, "no longer needed on the device").format(
-                brand=brand(), digest_dir=_tilde(get_config().digest_dir))
-        if reason:
-            out.append({"name": r["name"], "kind": kind, "reason": reason,
-                        "dead_on": r["dead_on"]})
-    return out
+# The rules moved to the library (one place decides what is finished with);
+# this name stays for every caller that imports it from here.
+dead_documents = library.dead_documents
 
 
 def gather_dead(con, today: dt.date) -> dict:
@@ -401,7 +342,9 @@ def send(kind: str, today: dt.date | None = None, *, force: bool = False) -> boo
     cfg.editions_dir.mkdir(parents=True, exist_ok=True)
     pdf = cfg.editions_dir / f"{name}.pdf"
     digest_pdf.build_edition_pdf(data, pdf)
-    if not send_kindle.send_pdf(pdf):
+    # the ledger row and the library copy are written by the door itself,
+    # and only once the transport accepted the file
+    if not delivery.send(pdf, kind, sent_on=today.isoformat(), con=con):
         log.info("%s built at %s but not sent; ledgers untouched", name, pdf)
         return False
 
@@ -416,7 +359,6 @@ def send(kind: str, today: dt.date | None = None, *, force: bool = False) -> boo
         from . import wiki
         wiki.mark_sheet_sent(con)
     con.commit()
-    record(con, name, kind, sent_on=today.isoformat())
     mark_dead(con, data["dead"]["new_names"], today)
     log.info("%s sent: %d result(s), learn=%s, digest=%s, wiki=%s, "
              "%d document(s) newly listed as safe to delete", name,
