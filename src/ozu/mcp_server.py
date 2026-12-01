@@ -280,12 +280,11 @@ def library(thread: str = "", kind: str = "", query: str = "", limit: int = 20) 
     rows = lib.list_threads(con, kind=kind.strip() or None)
     q = query.strip().lower()
     if q:
-        names = {}
-        for r in rows:
-            full = lib.get_thread(r["id"], con)
-            names[r["id"]] = " ".join(str(x) for x in [r["title"], r["id"]] + [
-                v.get("name") for v in (full or {}).get("versions", [])]).lower()
-        rows = [r for r in rows if q in names[r["id"]]]
+        # the summary already carries every device name: no thread is opened
+        rows = [r for r in rows if q in " ".join(
+            str(x) for x in [r["title"], r["id"], *r["names"]]).lower()]
+    rows = [{k: v for k, v in r.items() if k not in ("names", "cover")}
+            for r in rows]
     return {"count": len(rows), "threads": rows[:limit], "truncated": len(rows) > limit}
 
 

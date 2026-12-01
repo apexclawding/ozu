@@ -19,6 +19,7 @@ Pinned here:
   · `delivered` gains its columns in place, rows intact.
 """
 import datetime as dt
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -421,7 +422,8 @@ def test_list_threads_newest_first_and_by_kind(env, tmp_path):
     assert [t["id"] for t in library.list_threads(kind="edition")] == [
         "edition-2026-09-11-evening", "edition-2026-09-10-morning"]
     one = library.list_threads()[0]
-    assert set(one) == {"id", "kind", "title", "status", "updated", "versions", "returns"}
+    assert set(one) == {"id", "kind", "title", "status", "updated", "versions",
+                        "returns", "names", "cover"}
     assert library.get_thread("nope") is None
 
 
@@ -469,3 +471,38 @@ def test_backfill_counts_a_walled_name_and_never_prints_it(env, capsys):
     assert "missing, walled: never filed: 1" in out
     assert "Work plan" not in out
     assert "    Ozu Mail 2026-09-08 0700" in out       # an ordinary miss is named
+
+
+# ---------------------------------------------------------------------------
+# reading cost: the caches follow the files and never the wall
+
+def test_the_name_index_is_kept_and_follows_the_files(env, tmp_path):
+    from ozu import library
+    a = library.add_version(pdf(tmp_path / "Ozu Morning 2026-09-10.pdf"),
+                            kind="morning", sent_on="2026-09-10")
+    first = library._names()
+    assert library._names() == first and library._names() is not library._names()
+    library.add_version(pdf(tmp_path / "Ozu Evening 2026-09-10.pdf"),
+                        kind="evening", sent_on="2026-09-10")
+    assert set(library._names()) == {"Ozu Morning 2026-09-10", "Ozu Evening 2026-09-10"}
+    shutil.rmtree(library.find_thread(a.thread))
+    assert set(library._names()) == {"Ozu Evening 2026-09-10"}
+
+
+def test_a_thread_walled_after_the_caches_were_built_disappears(env, tmp_path):
+    from ozu import db, library
+    con = db.connect(env.db_path)
+    db.upsert_note(con, note_id="n1", vault="personal", path="/x", title="t", topic="t",
+                   summary="s", tags=[], created="2026-09-01", body="b",
+                   needs_review=False, source_page=None)
+    library.add_version(pdf(tmp_path / "Ozu Research 20260901-x.pdf"), kind="research",
+                        name="Ozu Research 20260901-x", sent_on="2026-09-01",
+                        source="n1", con=con)
+    assert [t["id"] for t in library.list_threads(con)] == ["research-20260901-x"]
+    assert library.get_thread("research-20260901-x", con) is not None
+    library._names()                                   # every cache is warm
+    db.upsert_note(con, note_id="n1", vault="work", path="/x", title="t", topic="t",
+                   summary="s", tags=[], created="2026-09-01", body="b",
+                   needs_review=False, source_page=None)
+    assert library.list_threads(con) == []
+    assert library.get_thread("research-20260901-x", con) is None

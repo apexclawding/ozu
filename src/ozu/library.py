@@ -44,6 +44,7 @@ appears in the read API; a walled return is counted, never named or kept.
 from __future__ import annotations
 
 import datetime as dt
+import copy
 import hashlib
 import logging
 import os
@@ -163,12 +164,38 @@ def find_thread(thread: str) -> Path | None:
     return None
 
 
+# Parsed thread.md files, by path and (mtime, size, inode): a pass that reads
+# every thread parses only those that changed. The cache holds what is on
+# disk and nothing about the wall: visibility is decided at every read, from
+# the db, never from here. Callers get a copy (`_apply` mutates).
+_PARSED: dict[str, tuple[tuple, dict | None]] = {}
+
+
+def _stat_key(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def read_thread(folder: Path) -> dict | None:
     """A thread's frontmatter, or None when it is missing or not strict YAML
     (logged: a hand edit that broke it must be seen, not half-read)."""
     path = folder / THREAD_FILE
-    if not path.is_file():
+    key = _stat_key(path)
+    if key is None:
+        _PARSED.pop(str(path), None)
         return None
+    hit = _PARSED.get(str(path))
+    if hit is not None and hit[0] == key:
+        return copy.deepcopy(hit[1])
+    fm = _parse_thread(path)
+    _PARSED[str(path)] = (key, fm)
+    return copy.deepcopy(fm)
+
+
+def _parse_thread(path: Path) -> dict | None:
     text = path.read_text()
     err = okf.strict_error(text)
     if err:
@@ -180,16 +207,33 @@ def read_thread(folder: Path) -> dict | None:
     return fm
 
 
-def _all_threads() -> list[tuple[Path, dict]]:
+def _thread_files() -> list[Path]:
     base = root()
     if not base.is_dir():
         return []
+    return sorted(base.glob(f"*/*/{THREAD_FILE}"))
+
+
+def _all_threads() -> list[tuple[Path, dict]]:
     out = []
-    for path in sorted(base.glob(f"*/*/{THREAD_FILE}")):
+    for path in _thread_files():
         fm = read_thread(path.parent)
         if fm is not None:
             out.append((path.parent, fm))
     return out
+
+
+def _inside(folder: Path, rel) -> Path | None:
+    """`rel` under `folder`, or None when it leaves it (a `../`, an absolute
+    path, a symlink pointing out). A hand-written thread.md names files; the
+    read side never follows one outside its own thread folder."""
+    try:
+        base = folder.resolve()
+        p = (folder / str(rel)).resolve()
+        p.relative_to(base)
+    except (ValueError, OSError):
+        return None
+    return p if p != base else None
 
 
 _ORDER = ("schema", "id", "kind", "title", "source", "status", "created",
@@ -567,16 +611,32 @@ def _notebook_detail(folder: Path, versions: list[dict], con) -> None:
 # ---------------------------------------------------------------------------
 # the ledger link: name → (thread, version), and back
 
+_NAMES: tuple[tuple, dict[str, Ref]] | None = None
+
+
 def _names() -> dict[str, Ref]:
     """Every version by its device name, from the files. A name sent more
-    than once (an edition re-sent with --force) maps to its newest version."""
+    than once (an edition re-sent with --force) maps to its newest version.
+    Built once and kept until a thread.md is added, removed or changed (the
+    key is every file's mtime, size and inode, so it costs one stat each).
+    The caller gets its own dict. It carries no wall: `resolve` and the read
+    API apply that on every call."""
+    global _NAMES
+    files = _thread_files()
+    sig = (str(root()), tuple((str(f), _stat_key(f)) for f in files))
+    if _NAMES is not None and _NAMES[0] == sig:
+        return dict(_NAMES[1])
     out: dict[str, Ref] = {}
-    for folder, fm in _all_threads():
+    for path in files:
+        fm = read_thread(path.parent)
+        if fm is None:
+            continue
         for v in fm["versions"]:
             n = int(v["n"])
             out[str(v.get("name"))] = Ref(str(fm["kind"]), str(fm["id"]), n,
-                                          folder / f"v{n}.pdf")
-    return out
+                                          path.parent / f"v{n}.pdf")
+    _NAMES = (sig, out)
+    return dict(out)
 
 
 def resolve(con, name: str, *, names: dict[str, Ref] | None = None
@@ -783,13 +843,21 @@ def _visible(fm: dict, con) -> bool:
 
 def _view(folder: Path, fm: dict, by_name: dict, con=None) -> dict:
     _apply(fm, by_name)
-    versions = [{**v, "n": int(v["n"]),
-                 "file": (folder / f"v{int(v['n'])}.pdf").as_posix()}
-                for v in fm["versions"]]
+    versions = []
+    for v in fm["versions"]:
+        n = int(v["n"])
+        f = _inside(folder, f"v{n}.pdf")
+        versions.append({**v, "n": n, "file": f.as_posix() if f else None})
     if fm.get("kind") == "notebook" and con is not None:
         _notebook_detail(folder, versions, con)
-    returns = [{**r, "file": (folder / r["file"]).as_posix()}
-               for r in fm["returns"]]
+    returns = []
+    for r in fm["returns"]:
+        f = _inside(folder, r.get("file"))
+        if f is None:
+            log.warning("library: %s: a return names a file outside its "
+                        "thread folder; ignored", folder.name)
+            continue
+        returns.append({**r, "file": f.as_posix()})
     return {"id": str(fm["id"]), "kind": str(fm["kind"]),
             "title": fm.get("title"), "source": fm.get("source"),
             "status": fm.get("status"), "created": fm.get("created"),
@@ -810,7 +878,10 @@ def _db(con):
 def list_threads(con=None, *, kind: str | None = None,
                  today: dt.date | None = None) -> list[dict]:
     """Every visible thread, newest first, without their versions' detail:
-    {id, kind, title, status, updated, versions (count), returns (count)}.
+    {id, kind, title, status, updated, versions (count), returns (count),
+    names (every device name, for a search), cover (the newest version's
+    {file, sha256}: what the index draws)}. Nothing is read beyond the
+    thread.md files and one `verdicts` pass.
     `kind` filters by library kind (`edition`, `build`, `notebook`…).
     Statuses are re-derived now (`verdicts`), not read from the snapshot."""
     con = _db(con)
@@ -821,23 +892,34 @@ def list_threads(con=None, *, kind: str | None = None,
             continue
         if not _visible(fm, con):
             continue
-        t = _view(folder, fm, by_name)
+        # a notebook's wall is per page, read from the db (`_notebook_detail`):
+        # its newest version's file is None when it holds a walled page, and
+        # the index must not draw a cover from it. Only notebooks pay for it.
+        t = _view(folder, fm, by_name, con if fm.get("kind") == "notebook" else None)
+        newest = max(t["versions"], key=lambda v: v["n"], default=None)
         out.append({k: t[k] for k in ("id", "kind", "title", "status",
                                       "updated")}
                    | {"versions": len(t["versions"]),
-                      "returns": len(t["returns"])})
+                      "returns": len(t["returns"]),
+                      "names": [str(v["name"]) for v in t["versions"]
+                                if v.get("name")],
+                      "cover": ({"file": newest.get("file"),
+                                 "sha256": newest.get("sha256")}
+                                if newest else None)})
     out.sort(key=lambda t: (str(t["updated"] or ""), t["id"]), reverse=True)
     return out
 
 
 def get_thread(thread: str, con=None, *,
-               today: dt.date | None = None) -> dict | None:
+               today: dt.date | None = None,
+               by_name: dict | None = None) -> dict | None:
     """One visible thread in full: its versions (n, name, sent_on, sha256,
     status, origin, file …) oldest first, its returns (file, version,
     received_on, sha256, name) and the count of walled returns. A notebook
     version also carries `pages`, `new_pages`, `changed_pages`, `notes`
     and `walled_pages` (`_notebook_detail`). None for an unknown, malformed
-    or walled id."""
+    or walled id. `by_name` is a `status()` a caller reading many threads
+    has already computed."""
     folder = find_thread(thread)
     fm = read_thread(folder) if folder else None
     if fm is None:
@@ -845,7 +927,9 @@ def get_thread(thread: str, con=None, *,
     con = _db(con)
     if not _visible(fm, con):
         return None
-    return _view(folder, fm, status(con, today or dt.date.today()), con)
+    if by_name is None:
+        by_name = status(con, today or dt.date.today())
+    return _view(folder, fm, by_name, con)
 
 
 # ---------------------------------------------------------------------------

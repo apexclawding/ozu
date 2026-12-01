@@ -192,3 +192,17 @@ def test_oauth_session_may_call_it_and_startup_check_passes(tmp_path, monkeypatc
     e = t.make_env(tmp_path, monkeypatch)
     e.srv.check_tools_classified(e.server)
     assert e.srv._access(e.server)["library"] == "read"
+
+
+def test_query_matches_device_names_without_opening_a_thread(lib, monkeypatch):
+    """The listing already carries every device name: a query opens no thread
+    (it was one full read per thread), and the helper fields stay internal."""
+    mod, _, _ = lib
+    from ozu import library
+
+    def boom(*a, **k):
+        raise AssertionError("query must not open threads")
+    monkeypatch.setattr(library, "get_thread", boom)
+    out = mod.library(query="alpha")
+    assert [t["id"] for t in out["threads"]] == ["B-260901-aaaa"]
+    assert not {"names", "cover"} & set(out["threads"][0])
