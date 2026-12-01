@@ -299,8 +299,10 @@ def _return_ink(site: _Site, cache: _Cache, ledger: "_Ledger", ret_pdf: Path,
 
 class _Ledger:
     """Read-only lookups by page hash. A page is *walled* when any note filed
-    from it is not in the personal vault; such a page is not shown, counted or
-    named. Only personal notes are ever returned."""
+    from it is not in the personal vault, or its image was kept in the walled
+    vault (`library.walled_pages`); such a page is not shown, counted or
+    named, and a page that cannot be looked up is treated as walled. Only
+    personal notes are ever returned."""
 
     def __init__(self, con):
         self.con = con
@@ -323,6 +325,9 @@ class _Ledger:
             for r in rows:
                 if r["vault"] != "personal":
                     out["walled"].add(r["h"])
+            # the library's own test as well: a walled page that left only
+            # its image behind (no note row) is walled here too
+            out["walled"] |= library.walled_pages(self.con, hashes)
             for r in rows:
                 if r["h"] not in out["walled"]:
                     out["notes"].setdefault(r["h"], []).append((r["id"], r["title"]))
@@ -335,7 +340,9 @@ class _Ledger:
                         % ",".join("?" * len(part)), part):
                     out["actions"][r["note_id"]] = (int(r["o"] or 0), int(r["d"] or 0))
         except Exception:
+            # the wall fails closed: a page we cannot look up is not shown
             log.warning("library page: ledger lookup failed", exc_info=True)
+            return {"walled": set(hashes), "notes": {}, "actions": {}}
         return out
 
     def titled(self, ids: list[str]) -> tuple[list[tuple], dict]:

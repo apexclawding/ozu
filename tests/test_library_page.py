@@ -294,3 +294,27 @@ def test_a_notebook_version_with_a_walled_page_has_no_pdf_no_cover_and_no_page(l
     assert not (site / "files" / "notebook-walled-book" / "v2.pdf").exists()
     assert "2 pages" in page              # v2: three pages, one walled
 
+
+def test_the_site_ledger_fails_closed_and_knows_walled_images(env, tmp_path):
+    """Whether a returned page may be shown is decided by `_Ledger.about`.
+    A lookup that fails must hide every page it was asked about, not show
+    them all; and a walled page that left only its image in the walled
+    vault (no note row) is walled here too, as `library.walled_pages` says."""
+    from ozu import db, library_page
+    con = db.connect(env.db_path)
+    img = tmp_path / "Ozu Evening-p002-abcdef12.png"
+    db.enqueue_page(con, "hw", "/x.pdf", "Ozu Evening", 2, str(img),
+                    kind="annotation", status="processed")
+    db.enqueue_page(con, "hp", "/x.pdf", "Ozu Evening", 3, "/x3.png",
+                    kind="annotation", status="processed")
+    kept = env.work_vault_dir / "assets" / "2026-09" / img.name
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"png")
+    about = library_page._Ledger(con).about(["hw", "hp"])
+    assert about["walled"] == {"hw"}
+
+    class Broken:
+        def execute(self, *a, **k):
+            raise RuntimeError("database is locked")
+    about = library_page._Ledger(Broken()).about(["hw", "hp"])
+    assert about["walled"] == {"hw", "hp"} and about["notes"] == {}
