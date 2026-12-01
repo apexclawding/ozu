@@ -58,7 +58,7 @@ def _tool(fn):
 # class is recorded per *registered* name, by register_tool, and in OAuth
 # mode the server refuses to start if any registered tool has no class.
 READ_TOOLS = frozenset({"search_notes", "get_note", "graph_neighbors", "timeline",
-                        "open_actions"})
+                        "open_actions", "library"})
 ACCESS = ("read", "write")
 
 
@@ -226,6 +226,62 @@ def open_actions() -> list[dict]:
         " WHERE a.done=0 AND n.vault='personal' ORDER BY a.created DESC"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+LIBRARY_LIMIT_MAX = 100
+# Per-version fields a notebook export may carry (written by ingest): shown
+# when present, silently absent when not.
+_VERSION_EXTRAS = ("rev", "pages_new", "pages_changed", "notes", "note_ids")
+
+
+def _rel(path: str | None) -> str | None:
+    """A library path relative to the library root, or None: never the
+    absolute path on the box."""
+    from . import library
+    try:
+        return Path(path).relative_to(library.root()).as_posix() if path else None
+    except ValueError:
+        return None
+
+
+@_tool
+def library(thread: str = "", kind: str = "", query: str = "", limit: int = 20) -> dict:
+    """The library of documents sent to the reading device. Without `thread`:
+    a list of threads (id, kind, title, status, versions, returns, updated),
+    filtered by `kind` (edition, build, notebook, research...) and `query` (a
+    case-insensitive substring of a title or device name). With `thread`: its
+    numbered versions (sent date, device name, status, Build rev) and the
+    annotated copies that came back. Text only, never the PDFs."""
+    from . import library as lib
+    limit = max(1, min(int(limit or 20), LIBRARY_LIMIT_MAX))
+    con = _con()
+    if thread:
+        # Unknown, malformed and walled ids get the same answer.
+        t = lib.get_thread(thread.strip(), con)
+        if t is None:
+            return {"error": f"Thread {thread} not found."}
+        versions = []
+        for v in t["versions"]:
+            row = {"n": v["n"], "sent_on": v.get("sent_on"), "name": v.get("name"),
+                   "status": v.get("status"), "file": _rel(v.get("file"))}
+            row.update({k: v[k] for k in _VERSION_EXTRAS if v.get(k) is not None})
+            versions.append(row)
+        returns = [{"received_on": r.get("received_on"), "version": r.get("version"),
+                    "sha": str(r.get("sha256") or "")[:8], "file": _rel(r.get("file"))}
+                   for r in t["returns"]]
+        return {"id": t["id"], "kind": t["kind"], "title": t["title"],
+                "status": t["status"], "created": t["created"], "updated": t["updated"],
+                "versions": versions, "returns": returns}
+    rows = lib.list_threads(con, kind=kind.strip() or None)
+    q = query.strip().lower()
+    if q:
+        names = {}
+        for r in rows:
+            full = lib.get_thread(r["id"], con)
+            names[r["id"]] = " ".join(str(x) for x in [r["title"], r["id"]] + [
+                v.get("name") for v in (full or {}).get("versions", [])]).lower()
+        rows = [r for r in rows if q in names[r["id"]]]
+    return {"count": len(rows), "threads": rows[:limit], "truncated": len(rows) > limit}
 
 
 @_tool

@@ -271,7 +271,7 @@ def test_token_turns_on_auth_and_stdio_leaves_it_off(env, monkeypatch):
     importlib.reload(srv)
     assert srv.build_server().settings.auth is None
     assert srv.build_server("tok").settings.auth is not None
-    assert len(srv._TOOLS) == 6  # the decorator still registers every tool
+    assert len(srv._TOOLS) == 7  # the decorator still registers every tool
 
 
 def test_a_static_token_is_not_checked_for_an_audience(env, monkeypatch):

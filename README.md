@@ -216,7 +216,7 @@ on the machine it needs.
 
 The vault is plain Markdown in git, an [Open Knowledge Format](docs/okf.md)
 bundle you can open in Obsidian. Over MCP, Claude gets `search_notes`,
-`get_note`, `graph_neighbors`, `timeline`, `open_actions` and `capture`
+`get_note`, `graph_neighbors`, `timeline`, `open_actions`, `library` (the documents sent to the reader and the copies that came back) and `capture`
 (writing a note back from any conversation).
 
 ```json
