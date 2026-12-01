@@ -9,7 +9,8 @@ each filed under the *thread* it is a version of.
 Code: `src/ozu/library.py` (the store, statuses and the read API) and
 `src/ozu/delivery.py` (the one door documents leave and arrive through).
 Tests: `tests/test_library.py`, `tests/test_delivery.py`,
-`tests/test_delete_list.py`.
+`tests/test_delete_list.py`, `tests/test_returns.py`,
+`tests/test_notebooks.py`. Replay guard: `tools/replay_returns.py`.
 
 ## Threads
 
@@ -44,6 +45,7 @@ not Build revisions: a Build's revision is kept as the version's `rev`.
     thread.md                           the record
     v1.pdf, v2.pdf, …                   exactly the bytes that were sent
     returns/<date>-<sha8>.pdf           annotated copies that came back
+    v1.pages.json, …                    notebooks only: page hashes (below)
 ```
 
 The files are the source of truth. PDFs are immutable and are never put in
@@ -75,7 +77,7 @@ versions:
     sent_on: 2026-09-01          # for a notebook: the day the export arrived
     sha256: 3f…
     status: superseded           # live | superseded | finished
-    origin: sent                 # sent | backfill
+    origin: sent                 # sent | backfill | export (a notebook)
     rev: 1                       # extra scalar fields, as given
   - n: 2
     …
@@ -86,12 +88,23 @@ returns:
     sha256: 0a1b…
     name: Ozu Build r1 - Idea (B-260901-aaaa)   # the name it came back under
 walled_returns: 1                # present only when non-zero
+walled_seen: [0a1b2c3d4e5f6a7b]  # hash prefixes of the walled returns counted
 ---
 ```
 
 A version is one flat YAML item, so its fields must be scalars:
-`add_version` refuses a list. Keep lists (for example a notebook's page
-hashes) in the db, or in a sidecar file beside the version.
+`add_version` refuses a list. A notebook's page hashes therefore live in a
+sidecar beside the version, `v<n>.pages.json`:
+
+```json
+{"pages": ["<page hash>", …], "exports": ["<file sha256>", …]}
+```
+
+`pages` are `ingest._page_hash` values in page order, the same hashes the
+`pages` ledger dedups on. `exports` are the raw exports folded into this
+version (its own bytes, then any re-export whose pages were identical). Both
+are derived from the PDFs, so a lost sidecar costs that version's page
+detail and nothing else.
 
 ## Status: decided in one place
 
@@ -172,7 +185,10 @@ A name with a work-notebook prefix (`OZU_WORK_PREFIXES`), or a thread whose
 that fails either check, including one whose note moved behind the wall
 after it was filed, or a `thread.md` written by hand. A walled return
 (`file_return(..., is_walled=True)`, or a walled name) only increments
-`walled_returns`. It is never named and never kept.
+`walled_returns`, once per content. It is never named and never kept.
+`ingest` files a return only after every page of it has been read or
+skipped, and as walled when any page is. In a notebook thread, a walled page
+is never listed, and the version holding it is served without its file.
 
 ## Contract for the next pieces
 
@@ -185,6 +201,26 @@ library.file_return(ref.thread, ref.version, returned_pdf,
                     received_on=None, name=notebook_name,
                     is_walled=False) -> Path | None
 ```
+
+This is wired (`ingest.sent_copy`, `ingest._file_return`):
+
+- `ingest` and `understand._check_ticks` both get the copy to compare with
+  from `library.sent_for(con, notebook, dirs) -> (path, ref)`: the
+  version's `v<n>.pdf` when the name resolves and the file is there, else
+  `ink.sent_copy`'s folder search. It never raises. The skip decision
+  (D-09) and the tick check (D-11) therefore always look at the same copy.
+- After the queue is written, each returning export is filed with
+  `file_return`, received on the day of its file's mtime, but only once
+  every page of it is `processed` or `skipped`. A page still queued, or
+  failed, has not been through the wall yet. If any page is walled (a note
+  it produced is in the walled vault, or its image was kept there:
+  `library.walled_pages`), the return is counted and not kept. The walled
+  count is idempotent on the bytes (`walled_seen`), since `ingest` meets the
+  same export on every tick. An export already filed costs one hash.
+- `tools/replay_returns.py` replays every returning document in `raw/`
+  through both copies and reports any difference in the skipped pages or
+  the located ticks. Run it on a scratch copy of a data home after `ozu
+  library backfill`, before deploying a change to this path.
 
 `resolve` accepts the name as `ingest` sees it. Amazon's `  - Kindle (1)`
 suffix is stripped. It looks in the ledger first (`delivered.thread` and
@@ -208,11 +244,33 @@ library.add_version(export_pdf, kind="notebook", name=notebook,
 ```
 
 `dedupe=True` returns the newest version instead of adding one when the
-bytes are identical. Whether a re-export changed anything is better judged
-by the page hashes `ingest` computes, and the caller decides that before
-calling. Notebooks have no `delivered` rows. Their versions are `live`
-(newest) or `superseded`. A walled notebook name returns None. The page-hash
-dedup and the vision queue are unchanged by any of this.
+bytes are identical. Notebooks have no `delivered` rows. Their versions are
+`live` (newest) or `superseded`. A walled notebook name returns None.
+
+This is wired through `library.file_export(pdf, name=, page_hashes=,
+arrived_on=, con=)` and `library.file_exports(con, [(pdf, name, hashes)])`:
+
+- `ingest` hands over every notebook export it saw, with the page hashes it
+  computed anyway, after the queue is written. `ozu library backfill
+  --notebooks` does the same for everything in `raw/` without ledgering a
+  page (`ingest.notebook_exports`). Both file oldest first by file mtime, so
+  "Name", "Name (1)", "Name (2)" become versions in the order they arrived.
+  An export that arrives later with an older mtime than the newest version
+  is still added after it.
+- An export adds nothing when its bytes are a version, or were folded into
+  one before, or when its page hashes equal the newest version's: a
+  re-export that changed no page is the same notebook, whatever it did to
+  the bytes. Otherwise it is a version with `origin: export`, `sent_on` the
+  day it arrived, and the scalars `page_count`, `new_count` and
+  `changed_count` (left out when the previous version has no sidecar).
+- A page is *unchanged* when its hash is anywhere in the previous version,
+  so a page moved by an insertion is not new ink. Otherwise it is *new*
+  past the previous page count and *changed* within it. Every page of v1 is
+  new.
+
+The page-hash dedup and the vision queue are unchanged by any of this.
+`tests/test_notebooks.py` ingests the same exports with the library on,
+off and broken, and requires identical `pages` rows and queue counts.
 
 ### (c) The read API (the library page, an MCP tool)
 
@@ -227,8 +285,26 @@ library.get_thread(thread, con=None, *, today=None) -> dict | None
     #  walled_returns}
 ```
 
-Both read only `thread.md` files and the db (opened from the config when
-`con` is None). Both enforce the wall and re-derive statuses. A malformed or
+A notebook version also carries, from its sidecar and the db:
+
+```python
+{…, "pages": 12,                  # page count
+    "new_pages": [12],             # page numbers, against the version before
+    "changed_pages": [5],
+    "notes": {5: ["20261102-x"], 12: ["20261102-y"]},  # per new/changed page:
+                                   #   personal-vault notes it produced
+    "walled_pages": 0,             # walled pages in this version (a count)
+    "file": "…/v3.pdf" | None}     # None when walled_pages > 0
+```
+
+`notes` keys are page numbers (ints; they become strings in JSON), and a
+page that has not been read yet has no entry. A walled page is never listed
+in `new_pages`, `changed_pages` or `notes`. A version that holds a walled
+page has `file: None`, because its bytes carry that page: a page or tool must
+not render or link it. A version without a sidecar has none of these keys.
+
+Both read only `thread.md` files, sidecars and the db (opened from the
+config when `con` is None). Both enforce the wall and re-derive statuses. A malformed or
 unknown id returns None, and ids are validated before any path is built.
 `file` values are absolute paths on the box. An MCP tool should return text
 and page references, never PDF bytes, and must be registered as a read

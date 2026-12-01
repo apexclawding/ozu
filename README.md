@@ -168,7 +168,8 @@ ozu wiki                 wiki status; `wiki run` now; `wiki requeue [--all]`
 ozu builds               list Builds; `builds split|reset|simulate`
 ozu index                rebuild the database from the Markdown, any time
 ozu library              every version sent and copy returned (docs/library.md);
-                         `library show <thread>`, `library backfill [--dry-run]`
+                         `library show <thread>`, `library backfill [--dry-run]`,
+                         `library backfill --notebooks` (raw/ exports as versions)
 ozu requeue error        re-read pages that failed
 ozu okf check            vault conformance gate (Open Knowledge Format)
 ozu lint [folder]        read-only lint of the learning loop (default topics/learning)
