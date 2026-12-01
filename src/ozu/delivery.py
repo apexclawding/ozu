@@ -81,10 +81,19 @@ class Kindle:
         raw = get_config().raw_dir
 
         def snapshot() -> dict[Path, tuple[int, int]]:
+            # A file that vanishes mid-walk, or a dangling link, is left
+            # out: the snapshot only names what changed, and must never be
+            # what stops the pull itself (it runs before the pull, every tick).
+            out: dict[Path, tuple[int, int]] = {}
             if not raw.is_dir():
-                return {}
-            return {p: (p.stat().st_mtime_ns, p.stat().st_size)
-                    for p in raw.rglob("*.pdf")}
+                return out
+            for p in raw.rglob("*.pdf"):
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                out[p] = (st.st_mtime_ns, st.st_size)
+            return out
 
         before = snapshot()
         ingest.pull()

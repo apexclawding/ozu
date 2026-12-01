@@ -162,6 +162,23 @@ def test_collect_returns_what_the_pull_brought(env, monkeypatch):
     assert delivery.collect() == []
 
 
+def test_a_file_the_snapshot_cannot_stat_never_stops_the_pull(env, monkeypatch):
+    """`ozu tick` used to call `ingest.pull()` directly. The door stats raw/
+    before and after it; a dangling link (or a file removed mid-walk) made
+    that stat raise before the pull ran, on every tick, for good."""
+    from ozu import delivery, ingest
+    env.raw_dir.mkdir(parents=True, exist_ok=True)
+    (env.raw_dir / "gone  - Kindle.pdf").symlink_to(env.raw_dir / "nowhere.pdf")
+    pulled = []
+
+    def fake_pull():
+        pulled.append(1)
+        make_pdf(env.raw_dir / "Ozu Evening 2026-09-10  - Kindle.pdf", ["back"])
+    monkeypatch.setattr(ingest, "pull", fake_pull)
+    assert delivery.collect() == [env.raw_dir / "Ozu Evening 2026-09-10  - Kindle.pdf"]
+    assert pulled == [1]
+
+
 # ---------------------------------------------------------------------------
 # every sender goes through it
 
