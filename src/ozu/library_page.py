@@ -238,18 +238,6 @@ class _Cache:
                       json.dumps(data, sort_keys=True).encode())
 
 
-def _page_hashes(pdf: Path) -> list[str] | None:
-    """Each page's content hash, as the ledger of read pages computes it, so
-    a page can be looked up there."""
-    try:
-        from .ingest import DPI, _page_hash
-        with fitz.open(pdf) as doc:
-            return [_page_hash(p.get_pixmap(dpi=DPI)) for p in doc]
-    except Exception:
-        log.info("library page: cannot hash %s", pdf.name)
-        return None
-
-
 def _return_ink(site: _Site, cache: _Cache, ledger: "_Ledger", ret_pdf: Path,
                 ret_sha: str, sent_pdf: Path, sent_sha: str) -> dict | None:
     """Which pages of a returned copy carry fresh ink, against the same pages
@@ -306,16 +294,6 @@ def _return_ink(site: _Site, cache: _Cache, ledger: "_Ledger", ret_pdf: Path,
     return out
 
 
-def _notebook_pages(cache: _Cache, pdf: Path, sha: str) -> list[str] | None:
-    got = cache.get(f"nb-{sha[:16]}-{SCHEME}")
-    if got is not None:
-        return got["hashes"]
-    hashes = _page_hashes(pdf)
-    if hashes is not None:
-        cache.put(f"nb-{sha[:16]}-{SCHEME}", {"hashes": hashes})
-    return hashes
-
-
 # ---------------------------------------------------------------------------
 # what the db knows about a page, exactly
 
@@ -359,6 +337,30 @@ class _Ledger:
         except Exception:
             log.warning("library page: ledger lookup failed", exc_info=True)
         return out
+
+    def titled(self, ids: list[str]) -> tuple[list[tuple], dict]:
+        """([(id, title)], {id: (open, done)}) for personal-vault note ids."""
+        if self.con is None or not ids:
+            return [], {}
+        notes, actions = [], {}
+        try:
+            for i in range(0, len(ids), 400):
+                part = ids[i:i + 400]
+                marks = ",".join("?" * len(part))
+                notes += [(r["id"], r["title"]) for r in self.con.execute(
+                    f"SELECT id, title FROM notes WHERE vault='personal'"
+                    f" AND id IN ({marks}) ORDER BY id", part)]
+            got = [n for n, _ in notes]
+            for i in range(0, len(got), 400):
+                part = got[i:i + 400]
+                for r in self.con.execute(
+                        "SELECT note_id, SUM(done=0) AS o, SUM(done=1) AS d"
+                        " FROM actions WHERE note_id IN (%s) GROUP BY note_id"
+                        % ",".join("?" * len(part)), part):
+                    actions[r["note_id"]] = (int(r["o"] or 0), int(r["d"] or 0))
+        except Exception:
+            log.warning("library page: ledger lookup failed", exc_info=True)
+        return notes, actions
 
     def build(self, build_id: str) -> tuple[dict | None, list[dict]]:
         try:
@@ -717,6 +719,8 @@ def _thread_ctx(site: _Site, cache: _Cache, ledger: _Ledger, t: dict) -> dict:
     covers: dict[int, tuple] = {}
     shas: dict[int, str] = {}
     for v in t["versions"]:
+        if not v.get("file"):          # a version holding a walled page: no link, no image
+            continue
         src = Path(v["file"])
         if not src.is_file():
             continue
@@ -733,7 +737,7 @@ def _thread_ctx(site: _Site, cache: _Cache, ledger: _Ledger, t: dict) -> dict:
         ctx["build"], ctx["events"] = row, ev
 
     if t["kind"] == "notebook":
-        ctx["notebook"] = _notebook_detail(cache, ledger, t, shas)
+        ctx["notebook"] = _notebook_detail(ledger, t)
 
     ret_html = {}
     for r in t["returns"]:
@@ -747,7 +751,7 @@ def _thread_ctx(site: _Site, cache: _Cache, ledger: _Ledger, t: dict) -> dict:
                 link = f"../{rel}"
         sent = _version_sent(t, r)
         comp = None
-        if sent and src.is_file() and sent["n"] in shas:
+        if sent and src.is_file() and sent.get("file") and sent["n"] in shas:
             comp = _return_ink(site, cache, ledger, src, str(r.get("sha256") or library.sha256_of(src)),
                                Path(sent["file"]), shas[sent["n"]])
         ret_html[r["file"]] = (r, link, comp)
@@ -818,38 +822,18 @@ def _cover_for(site: _Site, pdf: Path, sha: str) -> tuple | None:
     return rel, w, h
 
 
-def _notebook_detail(cache: _Cache, ledger: _Ledger, t: dict, shas: dict) -> dict:
+def _notebook_detail(ledger: _Ledger, t: dict) -> dict:
     """Per export: which pages are new or changed against the export before
-    it, and the notes filed from them. From the PDFs and the ledger's page
-    hashes, so it holds without per-version fields in the read API; the
-    scalar `pages_changed` the writer may have stored is the fallback."""
+    it, and the notes filed from them. Read from the library's read API
+    (`pages`, `new_pages`, `changed_pages`, `notes`, `walled_pages`), which is
+    the one place that is computed. A version without a sidecar has none of
+    those keys and says nothing. The API never lists a walled page."""
     out: dict[int, str] = {}
-    prev: list[str] | None = None
-    ordered = sorted(t["versions"], key=lambda v: v["n"])
-    hashes_of = {}
-    for v in ordered:
-        n = v["n"]
-        hs = _notebook_pages(cache, Path(v["file"]), shas[n]) if n in shas else None
-        hashes_of[n] = hs
-    every = [h for hs in hashes_of.values() for h in (hs or [])]
-    about = ledger.about(sorted(set(every)))
-    for v in ordered:
-        n, hs = v["n"], hashes_of[v["n"]]
-        if hs is None:
-            if v.get("pages_changed") not in (None, ""):
-                out[n] = (f'<p class="meta">{esc(v["pages_changed"])} page(s) changed '
-                          f'in this export.</p>')
-            prev = None
+    for v in sorted(t["versions"], key=lambda v: v["n"]):
+        if "new_pages" not in v:
             continue
-        new, changed = [], []
-        for i, h in enumerate(hs):
-            if h in about["walled"]:
-                continue
-            if prev is None or i >= len(prev):
-                new.append(i + 1)
-            elif prev[i] != h:
-                changed.append(i + 1)
-        shown = len([h for h in hs if h not in about["walled"]])
+        new, changed = list(v["new_pages"]), list(v["changed_pages"])
+        shown = int(v.get("pages") or 0) - int(v.get("walled_pages") or 0)
         bits = [f"{_plural(shown, 'page')}"]
         if new:
             bits.append(f'{len(new)} new ({_ranges(new)})')
@@ -858,16 +842,11 @@ def _notebook_detail(cache: _Cache, ledger: _Ledger, t: dict, shas: dict) -> dic
         if not new and not changed:
             bits.append("nothing new")
         html_ = f'<p class="meta">{" · ".join(bits)}</p>'
-        seen, notes = set(), []
-        for i in new + changed:
-            for nid, title in about["notes"].get(hs[i - 1], []):
-                if nid not in seen:
-                    seen.add(nid)
-                    notes.append((nid, title))
+        ids = sorted({i for ns in (v.get("notes") or {}).values() for i in ns})
+        notes, actions = ledger.titled(ids)
         if notes:
-            html_ += '<p class="meta">Notes filed from them:</p>' + _notes_html(notes, about["actions"])
-        out[n] = html_
-        prev = hs
+            html_ += '<p class="meta">Notes filed from them:</p>' + _notes_html(notes, actions)
+        out[v["n"]] = html_
     return out
 
 
@@ -905,8 +884,8 @@ def build(out: Path | None = None, con=None, *, today: dt.date | None = None,
         if not full_t or not full_t["versions"]:
             continue
         newest = max(full_t["versions"], key=lambda v: v["n"])
-        src = Path(newest["file"])
-        if src.is_file():
+        src = Path(newest["file"]) if newest.get("file") else None
+        if src is not None and src.is_file():
             sha = str(newest.get("sha256") or library.sha256_of(src))
             c = _cover_for(site, src, sha)
             if c:

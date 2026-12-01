@@ -146,7 +146,7 @@ def populate(cfg, con, root: Path) -> dict:
     for n, (day, seeds) in enumerate([("2026-09-03", [1, 2]), ("2026-09-06", [1, 3, 4]),
                                       ("2026-09-10", [1, 3, 5])], 1):
         pdf = make_pdf(src / f"nb{n}.pdf", nb, len(seeds), seeds=seeds)
-        library.add_version(pdf, kind="notebook", name=nb, sent_on=day, dedupe=True, con=con)
+        library.file_export(pdf, name=nb, page_hashes=hashes(pdf), arrived_on=day, con=con)
     facts["notebook"] = "notebook-garden-plans"
 
     # walled: filed while its note was personal, behind the wall since

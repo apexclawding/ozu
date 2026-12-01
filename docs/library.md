@@ -390,9 +390,11 @@ img/  files/  .cache/ covers and overlays, the PDFs, what was already worked out
   are named. A Build thread also lists its `build_events` lines. A ✓ receipt
   has no link to the copy it was drawn on, so receipts are not shown.
 - **Notebooks.** Each export lists its new and changed pages against the export
-  before it, by the same page hashes. This is computed from the PDFs; when the
-  read API grows per-version page detail, `_notebook_detail` is the one place
-  to read it instead. A page owned by the wall is left out of every list.
+  before it, and the notes filed from them, read straight from the read API
+  (`pages`, `new_pages`, `changed_pages`, `notes`, `walled_pages`; see (c)
+  above). The page computes nothing of its own. A version without a sidecar
+  says nothing. A version with `file: None` (it holds a walled page) gets no
+  PDF link and no cover, and the walled page is in no list.
 - **The wall.** Only threads `get_thread` returns are written. A page whose
   note is not in the personal vault has no overlay, no entry and no cache line.
   A thread that is no longer visible loses its page and PDFs at the next build.

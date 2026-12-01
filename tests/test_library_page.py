@@ -252,3 +252,41 @@ def test_an_unreadable_pdf_or_missing_return_degrades_quietly(env, tmp_path):
     page = (site / "t" / f"{ref.thread}.html").read_text()
     assert "No comparison with the sent copy is possible" in page
     assert library_page.refresh(["../nope"], con, site).threads == 0
+
+
+def test_a_notebook_version_with_a_walled_page_has_no_pdf_no_cover_and_no_page(lib):
+    """The notebook detail is the read API's: a version that holds a walled
+    page has `file: None`, so the thread page links no PDF for it, draws no
+    cover, and lists nothing of the walled page."""
+    import fitz
+    from ozu import db, ingest, library, library_page
+    import render_library_sample as sample
+    env, con, facts, site = lib
+    src = site.parent / "wb"
+
+    def export(n, seeds):
+        pdf = sample.make_pdf(src / f"x{n}.pdf", "Walled Book", len(seeds), seeds=seeds)
+        with fitz.open(pdf) as d:
+            hs = [ingest._page_hash(p.get_pixmap(dpi=ingest.DPI)) for p in d]
+        library.file_export(pdf, name="Walled Book", page_hashes=hs,
+                            arrived_on=f"2026-09-0{n}", con=con)
+        return hs
+
+    export(1, [11, 12])
+    hs = export(2, [11, 12, 13])          # page 3 is new in v2
+    pid = db.enqueue_page(con, hs[2], "/x.pdf", "Walled Book", 3, "/x.png",
+                          kind="annotation")
+    db.upsert_note(con, note_id="20260905-employer", vault="work", path="/x/e.md",
+                   title="Employer thing", topic="t", summary="s", tags=[],
+                   created="2026-09-05", body="b", needs_review=False, source_page=pid)
+    con.commit()
+    t = library.get_thread("notebook-walled-book", con)
+    v1, v2 = t["versions"]
+    assert v1["file"] and v2["file"] is None and v2["walled_pages"] == 1
+    library_page.build(site, con, today=TODAY)
+    page = (site / "t" / "notebook-walled-book.html").read_text()
+    assert "Employer" not in page and "p3" not in page
+    assert "files/notebook-walled-book/v1.pdf" in page
+    assert "v2.pdf" not in page
+    assert not (site / "files" / "notebook-walled-book" / "v2.pdf").exists()
+    assert "2 pages" in page              # v2: three pages, one walled
