@@ -21,6 +21,7 @@ every page of a document read but not written on.
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import logging
 import re
@@ -116,13 +117,22 @@ def _rehash_ledger(con) -> None:
     log.info("page ledger rehashed under scheme %s", HASH_SCHEME)
 
 
-def _clean_pages(cfg, pdf: Path, notebook: str) -> set[int]:
+def sent_copy(con, notebook: str) -> Path | None:
+    """The copy a returning document is compared with: the exact bytes of
+    the library version its name resolves to, else the folder search
+    (`library.sent_for`). `understand._check_ticks` asks the same function,
+    so the skip decision and the tick check always look at the same copy."""
+    from . import library
+    return library.sent_for(con, notebook, get_config().sent_dirs)[0]
+
+
+def _clean_pages(cfg, pdf: Path, notebook: str,
+                 sent: Path | None) -> set[int]:
     """Page numbers (1-based) of a returning document that carry no ink, by
-    comparing it with the copy we sent (D-09, `ink.py`). Empty when the
-    comparison cannot be made — every page is then read, as before."""
+    comparing it with `sent`, the copy we sent (D-09, `ink.py`). Empty when
+    the comparison cannot be made — every page is then read, as before."""
     if not cfg.ink_detect:
         return set()
-    sent = ink.sent_copy(notebook, cfg.sent_dirs)
     if sent is None:
         log.info("ink: no sent copy of %r on disk; reading every page", notebook)
         return set()
@@ -149,15 +159,76 @@ def _clean_pages(cfg, pdf: Path, notebook: str) -> set[int]:
     return clean
 
 
+def _settled(con, hashes: list[str]) -> bool:
+    """Every page has an outcome a wall check can trust: read, or filed as
+    carrying no ink. A page still queued, or one that failed, has not been
+    classified, so its document cannot yet be known to be outside the wall."""
+    want = set(hashes)
+    if not want:
+        return False
+    got = {r["sha256"]: r["status"] for r in con.execute(
+        f"SELECT sha256, status FROM pages WHERE sha256 IN "
+        f"({','.join('?' * len(want))})", list(want))}
+    return want <= got.keys() and all(
+        st in ("processed", "skipped") for st in got.values())
+
+
+def _file_return(con, pdf: Path, notebook: str, hashes: list[str],
+                 known: set[str], names: dict) -> None:
+    """Keep a returning document in the library, against the version it
+    resolves to (docs/library.md). Only once every page of it is settled,
+    so the wall has had its say: a return with a walled page anywhere is
+    counted and never kept (invariant 2). `known` is what is already
+    filed, so an export met again on a later tick costs one hash; `names`
+    is the library's name index, read once per run."""
+    from . import library
+    sha = library.sha256_of(pdf)
+    if sha in known or sha[:library.WALLED_SEEN_LEN] in known:
+        return
+    if not _settled(con, hashes):
+        return
+    ref = library.resolve(con, notebook, names=names)
+    if ref is None:
+        return
+    arrived = dt.date.fromtimestamp(pdf.stat().st_mtime).isoformat()
+    library.file_return(ref.thread, ref.version, pdf, received_on=arrived,
+                        name=notebook,
+                        is_walled=bool(library.walled_pages(con, hashes)))
+    known.update((sha, sha[:library.WALLED_SEEN_LEN]))
+
+
+def _file_to_library(con, returns) -> None:
+    """After the queue is written: returns into their threads. The library is a view of history; nothing in it
+    may stop, or change, what is read, so every failure is logged and
+    swallowed here."""
+    from . import library
+    try:
+        if returns:
+            known, names = library.returned_shas(), library._names()
+            for pdf, notebook, hashes in returns:
+                try:
+                    _file_return(con, pdf, notebook, hashes, known, names)
+                except Exception:  # noqa: BLE001
+                    log.warning("library: could not file a return",
+                                exc_info=True)
+    except Exception:  # noqa: BLE001
+        log.warning("library: filing skipped this run", exc_info=True)
+
+
 def ingest() -> int:
     """Rasterize all PDFs in raw/, enqueue unseen pages. Returns count enqueued
     for reading — pages filed as clean by the ink detector are ledgered as
-    `skipped` and are not counted, because nothing will read them."""
+    `skipped` and are not counted, because nothing will read them.
+
+    Then the library (docs/library.md) files each returning document under
+    the version it came back from. That runs after the queue is
+    written and reads only the hashes already computed here."""
     cfg = get_config()
     cfg.ensure_dirs()
     con = db.connect(cfg.db_path)
     _rehash_ledger(con)
     new_pages = skipped = 0
+    returns: list[tuple[Path, str, list[str]]] = []
     for pdf in sorted(cfg.raw_dir.rglob("*.pdf")):
         notebook = _notebook_name(pdf, cfg.raw_dir)
         # A "<brand> " document coming back from the Scribe is our own output,
@@ -176,10 +247,12 @@ def ingest() -> int:
         # page is ink by definition and has no sent copy. Computed once per
         # PDF, before the page loop, and only if some page is actually new.
         clean: set[int] | None = None
+        hashes: list[str] = []
         for page_no in range(doc.page_count):
             page = doc[page_no]
             pix = page.get_pixmap(dpi=DPI)
             sha = _page_hash(pix)
+            hashes.append(sha)
             if db.page_seen(con, sha):
                 continue
             img_dir = cfg.pages_dir / notebook
@@ -197,7 +270,8 @@ def ingest() -> int:
             except Exception:  # image-only page, or an exporter we don't know
                 ocr_text = ""
             if kind == "annotation" and clean is None:
-                clean = _clean_pages(cfg, pdf, notebook)
+                clean = _clean_pages(cfg, pdf, notebook,
+                                     sent_copy(con, notebook))
             if clean and page_no + 1 in clean:
                 # A tombstone, not a queue entry: the hash is remembered, so a
                 # re-export never asks again, and `ozu requeue` can still turn
@@ -211,6 +285,9 @@ def ingest() -> int:
                             str(image_path), ocr_text, kind=kind)
             new_pages += 1
         doc.close()
+        if kind == "annotation":
+            returns.append((pdf, notebook, hashes))
+    _file_to_library(con, returns)
     log.info("enqueued %d new page(s); %d returning page(s) carried no ink "
              "and were not read", new_pages, skipped)
     return new_pages

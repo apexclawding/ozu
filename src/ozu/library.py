@@ -64,6 +64,7 @@ STATUSES = ("live", "superseded", "finished")
 RESEARCH_KEEP_DAYS = 30
 THREAD_FILE = "thread.md"
 RETURNS = "returns"
+WALLED_SEEN_LEN = 16
 
 _BUILD_ID = re.compile(r"B-\d{6}-[0-9a-f]{4}")
 _EDITION_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{4}))?\s*$")
@@ -191,7 +192,7 @@ def _all_threads() -> list[tuple[Path, dict]]:
 
 
 _ORDER = ("schema", "id", "kind", "title", "source", "status", "created",
-          "updated", "versions", "returns", "walled_returns")
+          "updated", "versions", "returns", "walled_returns", "walled_seen")
 
 
 def _write_thread(folder: Path, fm: dict) -> None:
@@ -201,6 +202,8 @@ def _write_thread(folder: Path, fm: dict) -> None:
     fields.update({k: v for k, v in fm.items() if k not in fields})
     if not fields.get("walled_returns"):
         fields.pop("walled_returns", None)
+    if not fields.get("walled_seen"):
+        fields.pop("walled_seen", None)
     body = (f"\n# {fields.get('title') or fields['id']}\n\n"
             "Written by the library (docs/library.md). The frontmatter is the\n"
             "record; the PDFs beside this file are never edited.\n")
@@ -300,16 +303,22 @@ def file_return(thread: str, version: int | None, pdf: Path, *,
     annotated on (None when that is unknown). Idempotent on the bytes: the
     same file filed twice is one return. A walled return — `is_walled`, or a
     walled name — is counted on the thread and nothing else: no file, no
-    name. Returns the kept file, or None when nothing was kept."""
+    name. Its count is idempotent on the bytes too, because `ingest` meets
+    the same export on every tick: a short prefix of its hash goes in
+    `walled_seen`, which identifies the bytes without keeping or naming
+    anything. Returns the kept file, or None when nothing was kept."""
     folder = find_thread(thread)
     fm = read_thread(folder) if folder else None
     if fm is None:
         return None
-    if is_walled or (name and walled(name)):
-        fm["walled_returns"] = int(fm.get("walled_returns") or 0) + 1
-        _write_thread(folder, fm)
-        return None
     sha = sha256_of(pdf)
+    if is_walled or (name and walled(name)):
+        seen = [str(s) for s in fm.get("walled_seen") or []]
+        if sha[:WALLED_SEEN_LEN] not in seen:
+            fm["walled_seen"] = [*seen, sha[:WALLED_SEEN_LEN]]
+            fm["walled_returns"] = int(fm.get("walled_returns") or 0) + 1
+            _write_thread(folder, fm)
+        return None
     for r in fm["returns"]:
         if r.get("sha256") == sha:
             return folder / r["file"]
@@ -322,6 +331,29 @@ def file_return(thread: str, version: int | None, pdf: Path, *,
                           "name": name})
     _write_thread(folder, fm)
     return folder / rel
+
+
+def walled_pages(con, page_hashes) -> set[str]:
+    """The page hashes, among `page_hashes`, whose page the wall owns: a
+    note it produced is in the walled vault, or its image was kept there
+    (a walled page that produced no note still leaves its image). Read from
+    the `pages` ledger, the notes index and the walled vault's assets."""
+    hashes = list(dict.fromkeys(page_hashes))
+    if con is None or not hashes:
+        return set()
+    out: set[str] = set()
+    assets = get_config().work_vault_dir / "assets"
+    for i in range(0, len(hashes), 500):
+        chunk = hashes[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        for r in con.execute(
+                f"SELECT p.sha256, p.image_path, EXISTS (SELECT 1 FROM notes n"
+                f" WHERE n.source_page = p.id AND n.vault != 'personal') AS w"
+                f" FROM pages p WHERE p.sha256 IN ({marks})", chunk):
+            if r["w"] or (assets.is_dir() and r["image_path"] and any(
+                    assets.glob(f"*/{Path(r['image_path']).name}"))):
+                out.add(r["sha256"])
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -339,12 +371,14 @@ def _names() -> dict[str, Ref]:
     return out
 
 
-def resolve(con, name: str) -> Ref | None:
+def resolve(con, name: str, *, names: dict[str, Ref] | None = None
+            ) -> Ref | None:
     """The version a returning document came from, by the name it came back
     under (a notebook name: Amazon's `  - Kindle (1)` suffix is stripped).
     Through the ledger first, then the files, then ignoring case — the
     device keeps the case a name was sent in, a hand-typed name may not.
-    `ref.path` is the exact sent bytes."""
+    `ref.path` is the exact sent bytes. `names` is a `_names()` a caller
+    resolving many names in one pass has already read."""
     from .ingest import _KINDLE_SUFFIX_RE
     stem = " ".join(_KINDLE_SUFFIX_RE.sub("", name).split())
     if walled(stem):
@@ -356,11 +390,41 @@ def resolve(con, name: str) -> Ref | None:
         if folder is not None:
             n = int(row["version"])
             return Ref(folder.parent.name, row["thread"], n, folder / f"v{n}.pdf")
-    names = _names()
+    names = _names() if names is None else names
     if stem in names:
         return names[stem]
     folded = {k.casefold(): v for k, v in names.items()}
     return folded.get(stem.casefold())
+
+
+def sent_for(con, notebook: str, dirs) -> tuple[Path | None, Ref | None]:
+    """The copy a returning document is compared with (D-09, D-11): the
+    exact bytes of the version it resolves to, else today's folder search
+    (`ink.sent_copy`) — the fallback for anything the library does not hold
+    (a delivery not yet back-filled, a document another tool sent). Returns
+    (path, ref); `ref` is None when nothing resolved. Never raises: a
+    library that cannot be read must not change how ink is read."""
+    from . import ink
+    ref = None
+    try:
+        ref = resolve(con, notebook)
+    except Exception:  # noqa: BLE001 — the folder search still answers
+        log.warning("library: could not resolve a returning document; "
+                    "using the folder search", exc_info=True)
+    if ref is not None and ref.path.is_file():
+        return ref.path, ref
+    return ink.sent_copy(notebook, dirs), ref
+
+
+def returned_shas() -> set[str]:
+    """Every return already accounted for, kept or walled, by hash (a walled
+    one by its `walled_seen` prefix): lets `ingest` pass over the exports it
+    filed on an earlier tick without resolving them again."""
+    out: set[str] = set()
+    for _, fm in _all_threads():
+        out.update(str(r.get("sha256")) for r in fm["returns"])
+        out.update(str(s) for s in fm.get("walled_seen") or [])
+    return out
 
 
 def reindex(con) -> int:
