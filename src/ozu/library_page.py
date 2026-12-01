@@ -47,12 +47,16 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import fcntl
 import json
 import logging
 import os
 import re
 import shutil
 import tempfile
+import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -76,8 +80,14 @@ GROW = 2                 # px at 110 DPI the ink is thickened by, to survive shr
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 _FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.pdf$")
 
-KIND_ORDER = [("edition", "Editions"), ("build", "Builds"),
-              ("research", "Research"), ("notebook", "Notebooks")]
+# Threads with history first; the editions, one per morning and evening and
+# most with a single version, come last and are folded (`EDITIONS_FULL`).
+KIND_ORDER = [("build", "Builds"), ("notebook", "Notebooks"),
+              ("research", "Research")]
+EDITION = "edition"
+EDITIONS_FULL = 14       # the newest editions listed in full; older ones by month
+LOCK_NAME = ".build.lock"
+BUILD_WAIT = 300.0       # s a manual `build` waits for another build to finish
 OTHER = "Other"
 
 
@@ -147,13 +157,17 @@ class _Site:
                     self.rep.unchanged += 1
                     return True
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(f".tmp-{dest.name}")
-            tmp.unlink(missing_ok=True)
+            # a name of its own: two builds linking one file must not share it
+            tmp = dest.with_name(f".tmp-{uuid.uuid4().hex}-{dest.name}")
             try:
-                os.link(src, tmp)
-            except OSError:
-                shutil.copyfile(src, tmp)
-            os.replace(tmp, dest)
+                try:
+                    os.link(src, tmp)
+                except OSError:
+                    shutil.copyfile(src, tmp)
+                os.replace(tmp, dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         except OSError:
             log.warning("library page: cannot publish %s", src.name, exc_info=True)
             return False
@@ -455,7 +469,65 @@ def _thumb(src: str | None, alt: str, w: int, h: int, cls: str = "cover") -> str
 
 
 def _section_of(kind: str) -> str:
-    return kind if kind in dict(KIND_ORDER) else OTHER
+    return kind if kind == EDITION or kind in dict(KIND_ORDER) else OTHER
+
+
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December"]
+
+
+def _month(updated) -> tuple[str, str]:
+    """(sort key, label) of the month a thread was last active in."""
+    m = re.match(r"^(\d{4})-(\d{2})", str(updated or ""))
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return "0000-00", "Undated"
+    return f"{m.group(1)}-{m.group(2)}", f"{_MONTHS[int(m.group(2)) - 1]} {m.group(1)}"
+
+
+def _row(t: dict, covers: dict[str, tuple], *, returned: bool = False) -> str:
+    c = covers.get(t["id"])
+    img = _thumb(c[0], f"First page of the newest version of {t['title']}",
+                 c[1], c[2], "cover sm") if c else _thumb(None, "", 0, 0, "cover sm")
+    bits = [_plural(t["versions"], "version")]
+    if t["returns"]:
+        bits.append(f'{t["returns"]} returned')
+    return (f'<li class="row {esc(t["status"])}{" back" if returned else ""}">{img}'
+            f'<div class="grow">'
+            f'<a class="name" href="t/{esc(t["id"])}.html">{esc(t["title"] or t["id"])}</a>'
+            f'<p class="meta">{" · ".join(bits)} · last activity '
+            f'<time>{_day(t["updated"])}</time></p></div>{_tag(t["status"])}</li>')
+
+
+def _editions(rows: list[dict], covers: dict[str, tuple]) -> str:
+    """The newest few in full; the rest by month, each month one closed
+    <details>. An edition with a returned copy is still a row of its own in
+    its month: it is the one worth opening. No script."""
+    rows = sorted(rows, key=lambda t: (str(t["updated"] or ""), t["id"]), reverse=True)
+    recent, older = rows[:EDITIONS_FULL], rows[EDITIONS_FULL:]
+    out = [f'<section><h2>Editions <span class="count">{len(rows)}</span></h2>'
+           f'<ol class="threads">' + "".join(_row(t, covers, returned=bool(t["returns"])) for t in recent)
+           + "</ol>"]
+    months: dict[str, tuple[str, list[dict]]] = {}
+    for t in older:
+        key, label = _month(t["updated"])
+        months.setdefault(key, (label, []))[1].append(t)
+    for key in sorted(months, reverse=True):
+        label, ts = months[key]
+        back = [t for t in ts if t["returns"]]
+        rest = [t for t in ts if not t["returns"]]
+        summary = (f'{esc(label)} <span class="count">{_plural(len(ts), "edition")}'
+                   + (f', {len(back)} returned' if back else "") + "</span>")
+        inner = ""
+        if back:
+            inner += ('<ol class="threads">'
+                      + "".join(_row(t, covers, returned=True) for t in back) + "</ol>")
+        if rest:
+            inner += ('<p class="compact">' + " · ".join(
+                f'<a href="t/{esc(t["id"])}.html">{esc(t["title"] or t["id"])}</a>'
+                for t in rest) + "</p>")
+        out.append(f'<details class="month"><summary>{summary}</summary>{inner}</details>')
+    out.append("</section>")
+    return "".join(out)
 
 
 def _index(threads: list[dict], covers: dict[str, tuple], today: dt.date) -> bytes:
@@ -474,20 +546,10 @@ def _index(threads: list[dict], covers: dict[str, tuple], today: dt.date) -> byt
         if not rows:
             continue
         parts.append(f'<section><h2>{esc(label)} <span class="count">{len(rows)}</span></h2>'
-                     f'<ol class="threads">')
-        for t in rows:
-            c = covers.get(t["id"])
-            img = _thumb(c[0], f"First page of the newest version of {t['title']}",
-                         c[1], c[2], "cover sm") if c else _thumb(None, "", 0, 0, "cover sm")
-            bits = [_plural(t["versions"], "version")]
-            if t["returns"]:
-                bits.append(f'{t["returns"]} returned')
-            parts.append(
-                f'<li class="row {esc(t["status"])}">{img}<div class="grow">'
-                f'<a class="name" href="t/{esc(t["id"])}.html">{esc(t["title"] or t["id"])}</a>'
-                f'<p class="meta">{" · ".join(bits)} · last activity '
-                f'<time>{_day(t["updated"])}</time></p></div>{_tag(t["status"])}</li>')
-        parts.append("</ol></section>")
+                     f'<ol class="threads">'
+                     + "".join(_row(t, covers) for t in rows) + "</ol></section>")
+    if groups.get(EDITION):
+        parts.append(_editions(groups[EDITION], covers))
     if not threads:
         parts.append('<p class="empty">Nothing is filed yet. Documents appear here '
                      'once they have been sent.</p>')
@@ -520,7 +582,7 @@ def _thread_page(t: dict, ctx: dict) -> bytes:
         except (TypeError, ValueError):
             n = None
         by_version.setdefault(n if n in known else None, []).append(r)
-    head = [f'<p class="crumb"><a href="../index.html">Library</a></p>',
+    head = ['<p class="crumb"><a href="../index.html">Library</a></p>',
             f'<h1>{esc(t["title"] or t["id"])}</h1>',
             f'<p class="meta">{_tag(t["status"])} <code>{esc(t["id"])}</code> · '
             f'{esc(t["kind"])} · {_plural(len(versions), "version")}'
@@ -678,6 +740,10 @@ section > h2 { font: 600 .8rem/1 var(--sans); letter-spacing: .12em; text-transf
 .notes li { padding: .15rem 0; }
 .ledger li { padding: .35rem 0; border-bottom: 1px solid var(--rule); font-size: .95rem; }
 .ledger time { font: .8rem/1 var(--sans); color: var(--muted); margin-right: .6rem; }
+.month { border-top: 1px solid var(--rule); padding: .6rem 0; }
+.month summary { cursor: pointer; font: 600 .95rem/1.4 var(--sans); }
+.compact { font: .88rem/1.7 var(--sans); color: var(--muted); margin: .5rem 0 0; }
+.row.back .name::after { content: " (returned)"; color: var(--accent); font-weight: 400; }
 .sweep li { padding: .8rem 0; border-bottom: 1px solid var(--rule); }
 .sweep label { display: flex; gap: .75rem; align-items: baseline; cursor: pointer; }
 .sweep input { flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--accent); transform: translateY(.2rem); }
@@ -857,15 +923,49 @@ def _notebook_detail(ledger: _Ledger, t: dict) -> dict:
     return out
 
 
+class BuildBusy(RuntimeError):
+    """Another build holds the site's lock."""
+
+
+@contextmanager
+def _locked(root: Path, wait: float | None):
+    """An advisory `flock` on `<site>/.build.lock`, held for one build. The
+    kernel drops it with the process, so a killed build never strands it.
+    `wait` None: take it now or raise `BuildBusy`; a number: retry that many
+    seconds first. Two builds writing one site is what the lock prevents; the
+    unique temp names in `_Site` mean a link that did race fails safe."""
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + (wait or 0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise BuildBusy(f"another library build holds {root / LOCK_NAME}")
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
 def build(out: Path | None = None, con=None, *, today: dt.date | None = None,
-          only: set[str] | None = None) -> Report:
+          only: set[str] | None = None, wait: float | None = BUILD_WAIT) -> Report:
     """Write the site. `only` limits the work to those threads plus the index
     and the sweep page (the incremental hook, `refresh`); without it, every
     thread is written and whatever the site holds that this build did not
     produce is removed, so a thread that has since become walled disappears.
-    Returns what was written."""
-    cfg = get_config()
-    root = Path(out) if out else cfg.library_dir / "site"
+    Returns what was written. One build at a time per site: this waits up to
+    `wait` seconds for the lock and raises `BuildBusy` after; `wait=None`
+    does not wait."""
+    root = Path(out) if out else get_config().library_dir / "site"
+    with _locked(root, wait):
+        return _build(root, con, today=today, only=only)
+
+
+def _build(root: Path, con, *, today, only) -> Report:
     rep = Report()
     site = _Site(root, rep)
     root.mkdir(parents=True, exist_ok=True)
@@ -878,20 +978,20 @@ def build(out: Path | None = None, con=None, *, today: dt.date | None = None,
     full: dict[str, dict] = {}
     covers: dict[str, tuple] = {}
 
+    by_name = library.status(con, today)       # once, not once per thread
     todo = ids if only is None else (ids & set(only))
     for tid in sorted(todo):
-        t = library.get_thread(tid, con, today=today)
+        t = library.get_thread(tid, con, today=today, by_name=by_name)
         if t is None:
             continue
         full[tid] = t
     # the index shows every thread's cover; threads not rebuilt now still
     # have theirs from before, and are made only if missing
+    # (from the listing, which already carries the newest version's file and
+    # hash: no thread is opened for its cover)
     for t in listed:
-        full_t = full.get(t["id"]) or library.get_thread(t["id"], con, today=today)
-        if not full_t or not full_t["versions"]:
-            continue
-        newest = max(full_t["versions"], key=lambda v: v["n"])
-        src = Path(newest["file"]) if newest.get("file") else None
+        newest = t.get("cover")
+        src = Path(newest["file"]) if newest and newest.get("file") else None
         if src is not None and src.is_file():
             sha = str(newest.get("sha256") or library.sha256_of(src))
             c = _cover_for(site, src, sha)
@@ -959,7 +1059,12 @@ def refresh(thread_ids, con=None, out: Path | None = None) -> Report:
     page must not fail a delivery (it is logged and the next full build
     repairs it)."""
     try:
-        return build(out, con, only={str(i) for i in thread_ids if _safe(i)})
+        return build(out, con, only={str(i) for i in thread_ids if _safe(i)},
+                     wait=None)
+    except BuildBusy:
+        log.info("library page: a build is running; this refresh is skipped "
+                 "(the next full build repairs it)")
+        return Report()
     except Exception:
         log.warning("library page: refresh failed", exc_info=True)
         return Report()

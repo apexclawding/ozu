@@ -64,7 +64,7 @@ def scrawl(x, y, n=7):
     return pts
 
 
-def populate(cfg, con, root: Path) -> dict:
+def populate(cfg, con, root: Path, *, extra_editions: int = 0) -> dict:
     """File a made-up history into the library under `cfg` and return the
     facts a test wants to check."""
     from ozu import db, edition, ingest, library
@@ -119,6 +119,21 @@ def populate(cfg, con, root: Path) -> dict:
     # a page whose note is in the walled vault: not shown, not counted
     note("20260910-wall", "Employer thing", vault="work", page_hash=hs[1], page_no=2)
     facts["morning"] = m1.thread
+
+    # a long run of one-version editions before them, for the index's folding:
+    # twice a day back from 2026-09-08, one of them with a returned copy
+    import datetime as _dt
+    for i in range(extra_editions):
+        day = _dt.date(2026, 9, 8) - _dt.timedelta(days=i // 2)
+        kind, label = ("evening", "Evening") if i % 2 == 0 else ("morning", "Morning")
+        e = deliver(kind, f"Ozu {label} {day.isoformat()}", day.isoformat(),
+                    pages=1, seed=200 + i)
+        if i == extra_editions // 2:
+            back = make_pdf(root / "back" / f"e{i}.pdf", f"Ozu {label} {day.isoformat()}",
+                            1, seed=200 + i, marks={1: [tick(30, 143)]})
+            library.file_return(e.thread, e.version, back, received_on=day.isoformat(),
+                                name=f"Ozu {label} {day.isoformat()}")
+            facts["returned_edition"] = e.thread
 
     # a Build, two revisions, ink on r1
     b = "B-260901-aaaa"
@@ -183,7 +198,7 @@ def main() -> None:
     from ozu.config import get_config
     cfg = get_config()
     con = db.connect(cfg.db_path)
-    populate(cfg, con, out)
+    populate(cfg, con, out, extra_editions=75)
     rep = library_page.build(out / "site", con, today=dt.date.fromisoformat(TODAY_ISO))
     print(rep.line())
     print(f"open {out / 'site' / 'index.html'}")

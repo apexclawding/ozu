@@ -380,8 +380,12 @@ static file server. It is private: it holds the PDFs, handwriting included,
 so serve it on a closed network only.
 
 ```
-index.html            threads by kind (editions, Builds, research, notebooks,
-                      other), newest first: cover, status, versions, last activity
+index.html            threads by kind (Builds, notebooks, research, other, then
+                      editions), newest first: cover, status, versions, last
+                      activity. The 14 newest editions are rows; older ones are
+                      folded by month into a <details> (no script), except an
+                      edition with a returned copy, which stays a row of its
+                      own, marked "(returned)"
 t/<thread>.html       versions newest first (date, device name, status, PDF,
                       a Build's revision); under each version, every copy that
                       came back on it, as only the pages that carry fresh ink
@@ -413,6 +417,23 @@ img/  files/  .cache/ covers and overlays, the PDFs, what was already worked out
   built once; every file is compared with what is on disk and written only if it
   differs, and no page carries a build date, so a build with nothing new writes
   nothing. A full build also removes files it did not produce.
+- **Proportional to what changed.** `list_threads` carries each thread's device
+  names and its newest version's cover file and hash, so the index and the MCP
+  `query` open no thread. Parsed `thread.md` files are kept by (mtime, size,
+  inode) and the name index (`library._names`) is rebuilt only when a
+  `thread.md` is added, removed or changed. Neither cache holds the wall:
+  visibility (a walled name, a walled source note, a notebook's walled page)
+  is decided from the db on every read, so a thread walled after the caches
+  were warm is gone from the next read. A refresh after one send costs about
+  what that thread costs, not what the library costs.
+- **One build at a time.** A build takes an advisory `flock` on
+  `<site>/.build.lock` (the kernel drops it with the process). `ozu library
+  build` and the nightly full build wait up to 5 minutes for it; `refresh`
+  never waits: it logs, skips and leaves the thread for the next full build.
+  Every temp file has a name of its own, so even a link that raced fails safe.
+- **Paths stay in the thread.** A `thread.md` is hand-editable; a return whose
+  `file` resolves outside its thread folder (`../`, an absolute path, a symlink
+  out) is ignored by the read API, and so by the site and the MCP tool.
 - **The incremental hook.** `library_page.refresh(thread_ids)` rebuilds those
   threads, the index and the sweep, and never raises: a failed page is logged
   and never fails the caller. It is called from three places:

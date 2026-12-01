@@ -318,3 +318,129 @@ def test_the_site_ledger_fails_closed_and_knows_walled_images(env, tmp_path):
             raise RuntimeError("database is locked")
     about = library_page._Ledger(Broken()).about(["hw", "hp"])
     assert about["walled"] == {"hw", "hp"} and about["notes"] == {}
+
+
+# ---------------------------------------------------------------------------
+# the index: threads with history first, editions folded
+
+def _editions(env, con, tmp_path, n, returned=()):
+    from ozu import library
+    from test_library import pdf
+    out = []
+    for i in range(n):
+        day = dt.date(2026, 8, 1) + dt.timedelta(days=i)
+        name = f"Ozu Morning {day.isoformat()}"
+        ref = library.add_version(pdf(tmp_path / "e" / f"{name}.pdf"), kind="morning",
+                                  name=name, sent_on=day.isoformat(), con=con)
+        if i in returned:
+            library.file_return(ref.thread, ref.version,
+                                pdf(tmp_path / "r" / f"{i}.pdf", f"back {i}"),
+                                received_on=day.isoformat(), name=name)
+        out.append(ref.thread)
+    return out
+
+
+def test_the_index_puts_history_first_and_folds_old_editions(env, tmp_path):
+    from ozu import db, library, library_page
+    from test_library import pdf
+    con = db.connect(env.db_path)
+    ids = _editions(env, con, tmp_path, 40, returned={3})
+    library.add_version(pdf(tmp_path / "b.pdf"), kind="build",
+                        name="Ozu Build r1 - Idea (B-260901-aaaa)",
+                        sent_on="2026-09-01", build_id="B-260901-aaaa", rev=1, con=con)
+    library.add_version(pdf(tmp_path / "r.pdf"), kind="research",
+                        name="Ozu Research 20260901-x", sent_on="2026-09-01", con=con)
+    site = tmp_path / "site"
+    library_page.build(site, con, today=TODAY)
+    page = (site / "index.html").read_text()
+    heads = [h for h in re.findall(r"<h2>([A-Za-z]+) ", page)]
+    assert heads == ["Builds", "Research", "Editions"]
+    # the newest 14 are rows; the other 26 are in month groups, none lost
+    rows = re.findall(r'<li class="row[^"]*">.*?href="t/(edition-[^"]+)\.html"', page)
+    newest = sorted(ids, reverse=True)
+    assert [r for r in rows if r in newest[:14]] == newest[:14]
+    assert "<details" in page and "<script" not in page
+    for tid in ids:
+        assert f'href="t/{tid}.html"' in page
+    # an old edition with a returned copy is still its own row, marked
+    back = next(t for t in ids if t.endswith("2026-08-04-morning"))
+    assert re.search(rf'<li class="row [^"]*back">.*?href="t/{back}\.html"', page, re.S)
+    assert "1 returned" in page
+    # the same build again writes nothing
+    before = snapshot(site)
+    rep = library_page.build(site, con, today=TODAY)
+    assert rep.written == [] and snapshot(site) == before
+
+
+# ---------------------------------------------------------------------------
+# the sweep, the lock, the temp names
+
+def test_the_sweep_skips_a_document_the_wall_owns_even_if_never_filed(lib):
+    from ozu import library_page
+    env, con, facts, site = lib
+    wall = env.work_notebook_prefixes[0]
+    con.execute("INSERT OR REPLACE INTO delivered (name, kind, sent_on) VALUES (?,?,?)",
+                (f"{wall} Weekly Hose Plan", "mail", "2026-09-01"))
+    con.commit()
+    library_page.build(site, con, today=TODAY)
+    assert "Hose Plan" not in (site / "sweep.html").read_text()
+
+
+def test_a_second_build_waits_for_the_lock_and_a_refresh_skips(lib):
+    import fcntl
+    import os
+    from ozu import library_page
+    env, con, facts, site = lib
+    library_page.build(site, con, today=TODAY)
+    fd = os.open(site / library_page.LOCK_NAME, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(library_page.BuildBusy):
+            library_page.build(site, con, today=TODAY, wait=0.3)
+        assert time.monotonic() - t0 >= 0.3
+        # refresh gives up at once, does not raise, and writes nothing
+        before = snapshot(site)
+        rep = library_page.refresh([facts["morning"]], con, site)
+        assert rep.written == [] and snapshot(site) == before
+    finally:
+        os.close(fd)                       # releases the lock
+    assert library_page.build(site, con, today=TODAY, wait=0.3).written == []
+
+
+def test_link_uses_a_temp_name_of_its_own(tmp_path):
+    from ozu import library_page
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"%PDF-1.4\nx")
+    site = library_page._Site(tmp_path / "site", library_page.Report())
+    # a stale fixed-name temp left by another build must not matter
+    (tmp_path / "site" / "files").mkdir(parents=True)
+    (tmp_path / "site" / "files" / ".tmp-a.pdf").write_bytes(b"other build")
+    assert site.link("files/a.pdf", src)
+    assert (tmp_path / "site" / "files" / "a.pdf").read_bytes() == src.read_bytes()
+    assert (tmp_path / "site" / "files" / ".tmp-a.pdf").read_bytes() == b"other build"
+    assert [p.name for p in (tmp_path / "site" / "files").iterdir()
+            if p.name.startswith(".tmp-") and p.name != ".tmp-a.pdf"] == []
+
+
+def test_a_return_pointing_outside_its_thread_is_not_followed(env, tmp_path):
+    from ozu import db, library, library_page
+    from test_library import pdf
+    con = db.connect(env.db_path)
+    ref = library.add_version(pdf(tmp_path / "x.pdf"), kind="research",
+                              name="Ozu Research 20260901-x", sent_on="2026-09-01", con=con)
+    secret = pdf(tmp_path / "secret.pdf", "private")
+    folder = library.find_thread(ref.thread)
+    fm = library.read_thread(folder)
+    fm["returns"] = [
+        {"file": "../../../secret.pdf", "received_on": "2026-09-02", "sha256": "a"},
+        {"file": str(secret), "received_on": "2026-09-02", "sha256": "b"},
+        {"file": "returns/2026-09-03-ok.pdf", "received_on": "2026-09-03", "sha256": "c"}]
+    library._write_thread(folder, fm)
+    t = library.get_thread(ref.thread, con)
+    assert [r["file"] for r in t["returns"]] == [
+        (folder / "returns/2026-09-03-ok.pdf").resolve().as_posix()]
+    assert library.list_threads(con)[0]["returns"] == 1
+    site = tmp_path / "site"
+    library_page.build(site, con, today=TODAY)
+    assert not any("secret" in p.name for p in site.rglob("*"))

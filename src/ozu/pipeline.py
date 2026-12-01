@@ -210,7 +210,11 @@ def _library(cfg, args: list[str]) -> None:
     elif sub == "build":
         from . import library_page
         out = Path(args[args.index("--out") + 1]) if "--out" in args[1:-1] else None
-        rep = library_page.build(out, con)
+        try:
+            rep = library_page.build(out, con)
+        except library_page.BuildBusy as e:
+            print(f"library site: not built: {e}")
+            sys.exit(1)
         print(f"library site: {rep.line()}")
     elif sub == "reindex":
         print(f"{library.reindex(con)} ledger row(s) changed; "
