@@ -149,6 +149,12 @@ def send(pdf: Path, kind: str, *, build_id: str | None = None,
         library.refresh_status(con, dt.date.today())
     except Exception:  # noqa: BLE001
         log.warning("library: status refresh failed", exc_info=True)
+    if ref is not None:
+        try:   # the site follows the library; it never fails a send
+            from . import library_page
+            library_page.refresh([ref.thread], con)
+        except Exception:  # noqa: BLE001
+            log.warning("library: page refresh failed", exc_info=True)
     return Receipt(True, name, t.name, ref.thread if ref else None,
                    ref.version if ref else None, ref.path if ref else None)
 

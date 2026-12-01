@@ -174,27 +174,29 @@ def _settled(con, hashes: list[str]) -> bool:
 
 
 def _file_return(con, pdf: Path, notebook: str, hashes: list[str],
-                 known: set[str], names: dict) -> None:
+                 known: set[str], names: dict) -> str | None:
     """Keep a returning document in the library, against the version it
     resolves to (docs/library.md). Only once every page of it is settled,
     so the wall has had its say: a return with a walled page anywhere is
     counted and never kept (invariant 2). `known` is what is already
     filed, so an export met again on a later tick costs one hash; `names`
-    is the library's name index, read once per run."""
+    is the library's name index, read once per run. Returns the thread id
+    when a return was kept (so its page can be refreshed), else None."""
     from . import library
     sha = library.sha256_of(pdf)
     if sha in known or sha[:library.WALLED_SEEN_LEN] in known:
-        return
+        return None
     if not _settled(con, hashes):
-        return
+        return None
     ref = library.resolve(con, notebook, names=names)
     if ref is None:
-        return
+        return None
     arrived = dt.date.fromtimestamp(pdf.stat().st_mtime).isoformat()
+    walled = bool(library.walled_pages(con, hashes))
     library.file_return(ref.thread, ref.version, pdf, received_on=arrived,
-                        name=notebook,
-                        is_walled=bool(library.walled_pages(con, hashes)))
+                        name=notebook, is_walled=walled)
     known.update((sha, sha[:library.WALLED_SEEN_LEN]))
+    return None if walled else ref.thread
 
 
 def _file_to_library(con, returns, exports) -> None:
@@ -203,12 +205,15 @@ def _file_to_library(con, returns, exports) -> None:
     may stop, or change, what is read, so every failure is logged and
     swallowed here."""
     from . import library
+    changed: set[str] = set()      # threads whose page needs a rebuild
     try:
         if returns:
             known, names = library.returned_shas(), library._names()
             for pdf, notebook, hashes in returns:
                 try:
-                    _file_return(con, pdf, notebook, hashes, known, names)
+                    tid = _file_return(con, pdf, notebook, hashes, known, names)
+                    if tid:
+                        changed.add(tid)
                 except Exception:  # noqa: BLE001
                     log.warning("library: could not file a return",
                                 exc_info=True)
@@ -217,8 +222,15 @@ def _file_to_library(con, returns, exports) -> None:
             if rep["versions"]:
                 log.info("library: %d notebook version(s) added",
                          rep["versions"])
+            changed.update(rep.get("threads") or [])
     except Exception:  # noqa: BLE001
         log.warning("library: filing skipped this run", exc_info=True)
+    if changed:   # once per pass, whatever the number of threads
+        try:
+            from . import library_page
+            library_page.refresh(sorted(changed), con)
+        except Exception:  # noqa: BLE001
+            log.warning("library: page refresh failed", exc_info=True)
 
 
 def notebook_exports(cfg) -> list[tuple[Path, str, list[str]]]:

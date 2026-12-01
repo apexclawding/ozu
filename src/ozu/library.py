@@ -447,8 +447,9 @@ def file_exports(con, exports) -> dict:
     """File many exports, oldest first by file mtime, so a notebook's
     versions number in the order its exports arrived. `exports` is
     [(pdf, notebook name, page hashes)]. Returns {exports, versions (added),
-    folded, walled, failed}; one bad export never stops the rest."""
-    rep = {"exports": 0, "versions": 0, "folded": 0, "walled": 0, "failed": 0}
+    folded, walled, failed, threads (ids that gained a version)}; one bad export never stops the rest."""
+    rep = {"exports": 0, "versions": 0, "folded": 0, "walled": 0, "failed": 0,
+           "threads": []}          # threads that gained a version
     keyed = []
     for pdf, name, hashes in exports:
         try:
@@ -480,6 +481,8 @@ def file_exports(con, exports) -> dict:
             rep["failed"] += 1
             continue
         rep["versions" if after > before else "folded"] += 1
+        if after > before and folder.name not in rep["threads"]:
+            rep["threads"].append(folder.name)
     return rep
 
 

@@ -152,6 +152,11 @@ def _nightly(cfg, agent, builds, indexer, ingest, understand, vault) -> None:
         board.run_if_due()
     except Exception:
         logger.warning("board run failed, run continues", exc_info=True)
+    try:  # the library site: a full build sweeps stale and newly walled
+        from . import library_page   # threads; with nothing new it writes nothing
+        library_page.build()
+    except Exception:
+        logger.warning("library page build failed, run continues", exc_info=True)
     _catch_up(logger)
 
 

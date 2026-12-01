@@ -6,11 +6,14 @@ on the device. It lives on the box instead, in the **library**: every PDF a
 transport accepted, byte for byte, and every annotated copy that came back,
 each filed under the *thread* it is a version of.
 
-Code: `src/ozu/library.py` (the store, statuses and the read API) and
-`src/ozu/delivery.py` (the one door documents leave and arrive through).
+Code: `src/ozu/library.py` (the store, statuses and the read API),
+`src/ozu/delivery.py` (the one door documents leave and arrive through),
+`src/ozu/library_page.py` (the static site) and the `library` tool in
+`src/ozu/mcp_server.py`.
 Tests: `tests/test_library.py`, `tests/test_delivery.py`,
 `tests/test_delete_list.py`, `tests/test_returns.py`,
-`tests/test_notebooks.py`. Replay guard: `tools/replay_returns.py`.
+`tests/test_notebooks.py`, `tests/test_mcp_library.py`,
+`tests/test_library_page.py`, `tests/test_library_refresh.py`. Replay guard: `tools/replay_returns.py`.
 
 ## Threads
 
@@ -145,6 +148,8 @@ exactly when the transport accepted the file. `send` keeps today's ordering:
    failed, the row is still written with no thread, and `ozu library
    backfill` files the copy later.
 4. Thread statuses are refreshed.
+5. The site's page for that thread is refreshed (`library_page.refresh`,
+   see "The site"). A failure there is logged and never fails the send.
 
 A `Transport` has `name`, `send(pdf) -> bool`, `collect() -> [Path]` and
 `retire(thread) -> bool`. The only implementation is `Kindle`:
@@ -190,7 +195,7 @@ after it was filed, or a `thread.md` written by hand. A walled return
 skipped, and as walled when any page is. In a notebook thread, a walled page
 is never listed, and the version holding it is served without its file.
 
-## Contract for the next pieces
+## Returns, notebooks and the read API
 
 ### (a) Returns: from a returning name to the exact sent bytes
 
@@ -240,7 +245,7 @@ Each export of a notebook becomes a version of `notebook-<slug>`:
 ```python
 library.add_version(export_pdf, kind="notebook", name=notebook,
                     sent_on=<day it arrived>, dedupe=True, con=con,
-                    pages_changed=3)          # scalar extras only
+                    page_count=3)             # scalar extras only
 ```
 
 `dedupe=True` returns the newest version instead of adding one when the
@@ -405,8 +410,13 @@ img/  files/  .cache/ covers and overlays, the PDFs, what was already worked out
   differs, and no page carries a build date, so a build with nothing new writes
   nothing. A full build also removes files it did not produce.
 - **The incremental hook.** `library_page.refresh(thread_ids)` rebuilds those
-  threads, the index and the sweep, and never raises. It belongs wherever a
-  thread changes: in `delivery.send` after step 4 (`refresh_status`) with
-  `receipt.thread`, and in `ingest` right after `file_return(...)` with the
-  thread. A nightly `ozu library build` is the sweeper that keeps it honest.
-  The tick does not call it yet.
+  threads, the index and the sweep, and never raises: a failed page is logged
+  and never fails the caller. It is called from three places:
+  `delivery.send`, right after the status refresh, with the receipt's thread;
+  `ingest`, once per pass, with the set of threads that gained a return
+  (`file_return`, not walled) or a notebook version (`file_export`), however
+  many pages or exports it met; and the nightly run (`ozu run`, the 2-hourly
+  `ozu-nightly` timer), which ends with a full `library_page.build()`. That
+  full build is the sweeper: it catches statuses that moved with the calendar
+  and removes threads that have become walled. With nothing new it writes
+  nothing. Tests: `tests/test_library_refresh.py`.
