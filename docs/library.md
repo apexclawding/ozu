@@ -234,3 +234,55 @@ unknown id returns None, and ids are validated before any path is built.
 and page references, never PDF bytes, and must be registered as a read
 tool. `ozu library list [kind]` and `ozu library show <thread>` print the
 same data.
+
+## The site: `ozu library build`
+
+```
+ozu library build [--out DIR]      default <OZU_LIBRARY_DIR>/site
+PYTHONPATH=src python tools/render_library_sample.py [dir]   # a made-up library, built and ready to open
+```
+
+`src/ozu/library_page.py` writes a static site from the read API and the db,
+read-only: HTML and one stylesheet, no script, nothing fetched from outside,
+light and dark by `prefers-color-scheme`. It works from a file manager or any
+static file server. It is private: it holds the PDFs, handwriting included,
+so serve it on a closed network only.
+
+```
+index.html            threads by kind (editions, Builds, research, notebooks,
+                      other), newest first: cover, status, versions, last activity
+t/<thread>.html       versions newest first (date, device name, status, PDF,
+                      a Build's revision); under each version, every copy that
+                      came back on it, as only the pages that carry fresh ink
+sweep.html            the delete list as a checklist; deletes nothing
+img/  files/  .cache/ covers and overlays, the PDFs, what was already worked out
+```
+
+- **The ink.** A returned page is compared with the same page of the version
+  it was annotated on by `ink._fresh`, the function that decides which pages
+  the reader reads; the ink is drawn in one highlight colour over a faded copy
+  of the page. A page counts when it has more than `ink.LARGEST_ARTEFACT` fresh
+  pixels. Pages that do not line up with the sent copy are named as "could not
+  be compared", not drawn. No model is called.
+- **What the ink did** uses exact links only: the page's content hash
+  (`ingest._page_hash`) finds its `pages` row, which finds the notes filed
+  from it (`notes.source_page`) and their `actions`. Only personal-vault notes
+  are named. A Build thread also lists its `build_events` lines. A ✓ receipt
+  has no link to the copy it was drawn on, so receipts are not shown.
+- **Notebooks.** Each export lists its new and changed pages against the export
+  before it, by the same page hashes. This is computed from the PDFs; when the
+  read API grows per-version page detail, `_notebook_detail` is the one place
+  to read it instead. A page owned by the wall is left out of every list.
+- **The wall.** Only threads `get_thread` returns are written. A page whose
+  note is not in the personal vault has no overlay, no entry and no cache line.
+  A thread that is no longer visible loses its page and PDFs at the next build.
+- **Cheap.** Images and comparisons are named by the sha of their bytes and
+  built once; every file is compared with what is on disk and written only if it
+  differs, and no page carries a build date, so a build with nothing new writes
+  nothing. A full build also removes files it did not produce.
+- **The incremental hook.** `library_page.refresh(thread_ids)` rebuilds those
+  threads, the index and the sweep, and never raises. It belongs wherever a
+  thread changes: in `delivery.send` after step 4 (`refresh_status`) with
+  `receipt.thread`, and in `ingest` right after `file_return(...)` with the
+  thread. A nightly `ozu library build` is the sweeper that keeps it honest.
+  The tick does not call it yet.

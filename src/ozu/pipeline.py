@@ -20,7 +20,8 @@ Commands:
   library  every version sent and every copy returned, by thread:
            `library list [kind]`, `library show <thread>`,
            `library backfill [--dry-run]` (copy the documents sent before the
-           library existed; once, idempotent), `library reindex`
+           library existed; once, idempotent), `library reindex`,
+           `library build [--out DIR]` (the static site, docs/library.md)
   tick     pull → ingest → process → builds (the 5-minute paper loop)
   builds   list Builds; `builds run` the builds phase now;
            `builds simulate --note <id>` a proposal PDF without a vision call;
@@ -188,12 +189,17 @@ def _library(cfg, args: list[str]) -> None:
             print(f"missing, {reason}: {len(names)}")
             for n in names:
                 print(f"    {n}")
+    elif sub == "build":
+        from . import library_page
+        out = Path(args[args.index("--out") + 1]) if "--out" in args[1:-1] else None
+        rep = library_page.build(out, con)
+        print(f"library site: {rep.line()}")
     elif sub == "reindex":
         print(f"{library.reindex(con)} ledger row(s) changed; "
               f"{library.refresh_status(con, _dt.date.today())} thread(s) restatused")
     else:
         print("usage: ozu library [list [kind] | show <thread> | "
-              "backfill [--dry-run] | reindex]")
+              "backfill [--dry-run] | reindex | build [--out DIR]]")
         sys.exit(1)
 
 
