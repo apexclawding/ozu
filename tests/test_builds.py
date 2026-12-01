@@ -6,8 +6,8 @@ Covers: the directive arriving through the page JSON; propose → revise →
 approve → execute → done as vault-note state; one execution per approval,
 ever; three-key matching (file name / printed text layer / build_ref) with a
 disagreeing case filed as needs_review; the Build id present in the text
-layer of every PDF page; model routing (@fable → claude-fable-5-1, default →
-claude-opus-5); the tick lock; the governance wall; the daily vision cap.
+layer of every PDF page; model routing (@fable → claude-fable-5-2, default →
+opus); the tick lock; the governance wall; the daily vision cap.
 """
 import json
 import subprocess
@@ -534,7 +534,7 @@ def test_approve_executes_once_on_branch_and_reports(
                               capture_output=True, text=True).stdout
     assert f"build/{bid}" in branches
     # the execution used the approved model id
-    assert runs[-1]["model"] == "claude-sonnet-5"
+    assert runs[-1]["model"] == "sonnet"
     # the work prompt is the approved proposal + decision history + quoted
     # ink — not the raw ink alone
     p = runs[-1]["prompt"]
@@ -577,7 +577,7 @@ def test_input_and_approve_on_one_page_applies_input_first(
     assert "also skip holidays" in note
     assert "build: approved" in note and "build_model: fable" in note
     builds.run_pending()
-    assert runs[-1]["model"] == "claude-fable-5-1"
+    assert runs[-1]["model"] == "claude-fable-5-2"
     assert "also skip holidays" in runs[-1]["prompt"]
 
 
@@ -587,7 +587,7 @@ def test_default_model_is_opus(env, monkeypatch, sent, runs, tmp_path):
     annotate(env, monkeypatch, bid,
              annotation_result("approve", build_ref=bid, transcription="@approved"))
     builds.run_pending()
-    assert runs[-1]["model"] == "claude-opus-5"
+    assert runs[-1]["model"] == "opus"
 
 
 def test_drop_closes_without_executing(env, monkeypatch, sent, runs, tmp_path):
@@ -913,9 +913,9 @@ def test_model_and_timeout_reach_the_cli(env, monkeypatch, tmp_path):
         return P()
 
     monkeypatch.setattr(agent.subprocess, "run", fake_run)
-    agent._run_claude("p", tmp_path, model="claude-fable-5-1", timeout=4242)
+    agent._run_claude("p", tmp_path, model="claude-fable-5-2", timeout=4242)
     i = seen["cmd"].index("--model")
-    assert seen["cmd"][i + 1] == "claude-fable-5-1"
+    assert seen["cmd"][i + 1] == "claude-fable-5-2"
     assert seen["timeout"] == 4242
     # and without a model, no --model flag at all (the CLI's own default)
     agent._run_claude("p", tmp_path)

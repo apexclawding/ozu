@@ -142,7 +142,7 @@ def test_learn_run_is_read_only_and_writes_the_companion(env, monkeypatch):
     # D-10: rightsized. Summarising a transcript it was handed, with no web
     # and a vault-scoped Read, is the one run kind that asks least — and it
     # bills the subscription, so this buys usage headroom, not money.
-    assert seen["model"] == env.run_models["learn"] == "claude-sonnet-5"
+    assert seen["model"] == env.run_models["learn"] == "sonnet"
     assert seen["cwd"] == env.vault_dir
     # the run reads the transcript itself; the prompt names the file and
     # the video, and never inlines the captions
