@@ -1146,7 +1146,8 @@ def run_pending() -> int:
                 bid = _propose_note(con, note)
                 vault.set_directive_status(Path(note["path"]),
                                            f"proposed-build {bid}")
-                con.execute("UPDATE notes SET claude=? WHERE id=?",
+                con.execute("UPDATE notes SET claude=? WHERE id=?"
+                            " AND vault='personal'",
                             (f"proposed-build {bid}", note["id"]))
                 con.commit()
             except agent.AuthError:
@@ -1154,8 +1155,8 @@ def run_pending() -> int:
             except Exception:
                 log.exception("proposal for %s failed", note["id"])
                 vault.set_directive_status(Path(note["path"]), "error")
-                con.execute("UPDATE notes SET claude='error' WHERE id=?",
-                            (note["id"],))
+                con.execute("UPDATE notes SET claude='error' WHERE id=?"
+                            " AND vault='personal'", (note["id"],))
                 con.commit()
                 db.add_build_event(con, None,
                                    f"Proposing a Build for “{note['title']}” "
@@ -1345,7 +1346,8 @@ def simulate(note_id: str) -> Path:
     files as an unmatched needs_review note, by design."""
     cfg = get_config()
     con = db.connect(cfg.db_path)
-    note = con.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+    note = con.execute("SELECT * FROM notes WHERE id=? AND vault='personal'",
+                       (note_id,)).fetchone()
     if note is None:
         raise SystemExit(f"no note {note_id!r} in the index — run `ozu index`?")
     body = agent._note_body(Path(note["path"]))

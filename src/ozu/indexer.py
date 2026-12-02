@@ -56,8 +56,10 @@ def index_file(con, path: Path, *, vault: str = "personal",
         learn=str(fm.get("learn", "")),
         commit=False,
     )
-    con.execute("DELETE FROM edges WHERE src=?", (note_id,))
     if vault == "personal":   # governance: walled notes never enter the graph
+        # Edges are a personal note's alone. Clearing them for a walled note
+        # would wipe the links of a personal note that shares its id.
+        con.execute("DELETE FROM edges WHERE src=?", (note_id,))
         related = fm.get("related", []) if isinstance(fm.get("related"), list) else []
         why = okf.related_why(fm)
         for rid in sorted(set(str(r) for r in related) | set(WIKILINK.findall(body))):
@@ -79,8 +81,8 @@ def rebuild() -> int:
     cfg = get_config()
     con = db.connect(cfg.db_path)
     # the page a note was read from is not in the file; carry it across
-    pages = {r["id"]: r["source_page"] for r in
-             con.execute("SELECT id, source_page FROM notes WHERE source_page IS NOT NULL")}
+    pages = {(r["vault"], r["id"]): r["source_page"] for r in con.execute(
+        "SELECT id, vault, source_page FROM notes WHERE source_page IS NOT NULL")}
     con.execute("DELETE FROM notes")
     con.execute("DELETE FROM notes_fts")
     con.execute("DELETE FROM edges")
@@ -94,9 +96,10 @@ def rebuild() -> int:
             for path in okf.concept_files(vault_dir):
                 note_id = index_file(con, path, vault=vault_name)
                 if note_id:
-                    if note_id in pages:
-                        con.execute("UPDATE notes SET source_page=? WHERE id=?",
-                                    (pages[note_id], note_id))
+                    if (vault_name, note_id) in pages:
+                        con.execute("UPDATE notes SET source_page=? WHERE id=?"
+                                    " AND vault=?", (pages[vault_name, note_id],
+                                                     note_id, vault_name))
                     count += 1
         con.commit()
     except BaseException:

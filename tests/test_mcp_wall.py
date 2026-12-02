@@ -157,3 +157,36 @@ def test_get_note_refuses_every_label_but_personal(srv, tmp_path, label):
     exact `work` was refused and any other label was served."""
     _plant(srv, tmp_path, label)
     assert srv.get_note(WALLED) == f"Note {WALLED} not found."
+
+
+def test_a_walled_note_sharing_a_personal_id_never_answers(srv, tmp_path):
+    """The same filename in both vaults: two notes. Keyed on the id alone the
+    walled one replaced the personal row, and the personal note was lost to
+    every tool; now each tool answers with the personal note and nothing of
+    the walled one, whichever was indexed last."""
+    from ozu import db
+    con = srv._con()
+    _note(con, tmp_path, OTHER, "personal", "Second note", "more garden plans")
+    (tmp_path / "work").mkdir()
+    _note(con, tmp_path / "work", MINE, "work", f"Walled {TOKEN}", f"secret {TOKEN} body")
+    _note(con, tmp_path, MINE, "personal", "Plain note", "harmless garden plans")
+    _note(con, tmp_path / "work", MINE, "work", f"Walled {TOKEN}", f"secret {TOKEN} body")
+    db.add_action(con, MINE, "water the garden")
+    db.add_edge(con, MINE, OTHER, reason="same garden")
+    assert con.execute("SELECT COUNT(*) FROM notes WHERE id=?", (MINE,)).fetchone()[0] == 2
+
+    assert "harmless" in srv.get_note(MINE)
+    assert sorted((h["id"], h["title"]) for h in srv.search_notes("garden")) \
+        == [(MINE, "Plain note"), (OTHER, "Second note")]
+    assert [(a["text"], a["note"]) for a in srv.open_actions()] \
+        == [("water the garden", "Plain note")]
+    assert {(e["src"], e["dst"]) for e in srv.graph_neighbors(MINE)} == {(MINE, OTHER)}
+    assert {(e["src"], e["dst"]) for e in srv.graph_neighbors(OTHER)} == {(MINE, OTHER)}
+    titles = [n["title"] for n in srv.timeline("shared")]
+    assert sorted(titles) == ["Plain note", "Second note"]
+    answers = {
+        "search": _call(srv.search_notes, TOKEN), "get": _call(srv.get_note, MINE),
+        "actions": _call(srv.open_actions), "timeline": _call(srv.timeline, "shared"),
+        "graph": _call(srv.graph_neighbors, MINE, depth=3),
+    }
+    assert not {k: v for k, v in answers.items() if TOKEN in v.lower()}

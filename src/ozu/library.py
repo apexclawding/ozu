@@ -130,11 +130,13 @@ def walled(name: str) -> bool:
 
 
 def _source_walled(con, source: str | None) -> bool:
-    """True when the note a thread came from is in the walled vault."""
+    """True when the note a thread came from is in the walled vault. An id
+    stored under both labels is walled too: which one a thread came from
+    cannot be told from the id, and the wall fails closed."""
     if con is None or not source:
         return False
-    row = con.execute("SELECT vault FROM notes WHERE id=?", (source,)).fetchone()
-    return bool(row) and row["vault"] != "personal"
+    return con.execute("SELECT 1 FROM notes WHERE id=? AND vault != 'personal'",
+                       (source,)).fetchone() is not None
 
 
 # ---------------------------------------------------------------------------
