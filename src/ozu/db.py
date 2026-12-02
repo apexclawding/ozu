@@ -225,10 +225,6 @@ def _migrate(con: sqlite3.Connection) -> None:
             con.commit()
 
 
-_NOTE_COLS = ("id, vault, path, title, topic, summary, tags, created,"
-              " needs_review, claude, research, learn, source_page")
-
-
 def _migrate_notes_key(con: sqlite3.Connection) -> None:
     """Re-key `notes` and `notes_fts` on (id, vault). Both used to be keyed
     on the id alone, so indexing a note from one vault replaced the row of
@@ -251,7 +247,10 @@ def _migrate_notes_key(con: sqlite3.Connection) -> None:
     con.commit()
     try:
         con.execute("BEGIN")
-        notes = con.execute(f"SELECT {_NOTE_COLS} FROM notes").fetchall()
+        # every column both shapes have: a downstream that added a column of
+        # its own keeps it, with no edit here
+        old = [r["name"] for r in con.execute("PRAGMA table_info(notes)")]
+        notes = con.execute(f"SELECT {', '.join(old)} FROM notes").fetchall()
         # the old fts row carried no vault; its note row (one per id then) does
         text = con.execute(
             "SELECT f.id, f.title, f.body, f.tags, n.vault FROM notes_fts f"
@@ -260,8 +259,11 @@ def _migrate_notes_key(con: sqlite3.Connection) -> None:
         con.execute("DROP TABLE notes_fts")
         con.execute(notes_ddl)
         con.execute(fts_ddl)
-        con.executemany(f"INSERT INTO notes ({_NOTE_COLS}) VALUES"
-                        f" ({','.join('?' * 13)})", [tuple(r) for r in notes])
+        new = {r["name"] for r in con.execute("PRAGMA table_info(notes)")}
+        cols = [c for c in old if c in new]
+        con.executemany(f"INSERT INTO notes ({', '.join(cols)}) VALUES"
+                        f" ({','.join('?' * len(cols))})",
+                        [tuple(r[c] for c in cols) for r in notes])
         con.executemany("INSERT INTO notes_fts (id, title, body, tags, vault)"
                         " VALUES (?,?,?,?,?)", [tuple(r) for r in text])
         con.execute("DELETE FROM meta WHERE key='indexed_head'")
