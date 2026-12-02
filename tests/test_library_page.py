@@ -117,9 +117,11 @@ def test_the_wall_leaves_no_file_name_or_mention(lib):
     assert not any("hidden" in p.as_posix() or "secret" in p.as_posix()
                    for p in site.rglob("*"))
     # a thread built while visible disappears once its note is walled
+    # (the file moves vaults: its old row goes, as a rebuild would drop it)
     from ozu import db
     page_id = con.execute("SELECT source_page FROM notes WHERE id='20260910-hose'"
                           ).fetchone()[0]
+    con.execute("DELETE FROM notes WHERE id='20260910-hose'")
     db.upsert_note(con, note_id="20260910-hose", vault="work", path="/x", title="t",
                    topic="t", summary="s", tags=[], created="2026-09-10", body="b",
                    needs_review=False, source_page=page_id)
@@ -136,13 +138,17 @@ def test_the_wall_leaves_no_file_name_or_mention(lib):
 def test_a_thread_that_moves_behind_the_wall_is_removed(lib):
     from ozu import db, library_page
     env, con, facts, site = lib
-    # un-wall the note, build, wall it again: the build removes what it made
+    # un-wall the note, build, wall it again: the build removes what it made.
+    # A note moves by its file moving vaults, so its old row goes first, as
+    # a rebuild would drop it.
+    con.execute("DELETE FROM notes WHERE id='20260801-secret'")
     db.upsert_note(con, note_id="20260801-secret", vault="personal", path="/x",
                    title="t", topic="t", summary="s", tags=[], created="2026-08-01",
                    body="b", needs_review=False, source_page=None)
     library_page.build(site, con, today=TODAY)
     assert (site / "t" / "research-20260801-hidden-topic.html").is_file()
     assert (site / "files" / "research-20260801-hidden-topic").is_dir()
+    con.execute("DELETE FROM notes WHERE id='20260801-secret'")
     db.upsert_note(con, note_id="20260801-secret", vault="work", path="/x",
                    title="t", topic="t", summary="s", tags=[], created="2026-08-01",
                    body="b", needs_review=False, source_page=None)

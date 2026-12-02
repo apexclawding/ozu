@@ -97,7 +97,8 @@ def work_pending() -> int:
             log.exception("research run for %s failed", note["id"])
             status = "error"
         vault.set_directive_status(Path(note["path"]), status, key="research")
-        con.execute("UPDATE notes SET research=? WHERE id=?", (status, note["id"]))
+        con.execute("UPDATE notes SET research=? WHERE id=? AND vault='personal'",
+                    (status, note["id"]))
         con.commit()
         vault._git_commit(cfg.vault_dir, f"research run: {note['id']} ({status})")
     if ran:

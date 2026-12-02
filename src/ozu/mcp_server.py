@@ -191,12 +191,15 @@ def search_notes(query: str, vault: str = "personal", limit: int = 8) -> list[di
 @_tool
 def get_note(note_id: str) -> str:
     """Return the full Markdown of a note by id."""
-    row = _con().execute("SELECT path, vault FROM notes WHERE id=?", (note_id,)).fetchone()
+    # The same id can be a note in each vault; the personal one answers.
+    rows = _con().execute("SELECT path, vault FROM notes WHERE id=?"
+                          " ORDER BY vault != 'personal', vault", (note_id,)).fetchall()
     # A note that may not be served is answered exactly like a missing one,
     # so the reply is no oracle for which ids exist behind the wall.
-    if not row or not _label_served(row["vault"]):
-        return f"Note {note_id} not found."
-    return Path(row["path"]).read_text()
+    for row in rows:
+        if _label_served(row["vault"]):
+            return Path(row["path"]).read_text()
+    return f"Note {note_id} not found."
 
 
 @_tool

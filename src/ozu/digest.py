@@ -68,11 +68,12 @@ def gather(days: int = 7) -> dict:
     ).fetchall()
     actions = con.execute(
         "SELECT a.text, n.title FROM actions a JOIN notes n ON n.id=a.note_id"
-        " WHERE a.done=0 ORDER BY a.created DESC LIMIT 10"
+        " AND n.vault='personal' WHERE a.done=0 ORDER BY a.created DESC LIMIT 10"
     ).fetchall()
 
     recent_ids = {r["id"] for r in new}
-    edges = [e for nid in recent_ids for e in db.neighbors(con, nid, depth=1)]
+    edges = [e for nid in recent_ids
+             for e in db.neighbors(con, nid, depth=1, vault="personal")]
     new_links = [e for e in edges if not (e["src"] in recent_ids and e["dst"] in recent_ids)][:5]
 
     research_built = con.execute(
@@ -174,7 +175,8 @@ def _forgotten_gem(con, new_rows) -> dict | None:
     cutoff = (dt.date.today() - dt.timedelta(days=90)).isoformat()
     recent_tag_set = set()
     for r in new_rows:
-        row = con.execute("SELECT tags FROM notes WHERE id=?", (r["id"],)).fetchone()
+        row = con.execute("SELECT tags FROM notes WHERE id=? AND vault='personal'",
+                          (r["id"],)).fetchone()
         if row and row["tags"]:
             recent_tag_set |= set(row["tags"].split(","))
     old = con.execute(

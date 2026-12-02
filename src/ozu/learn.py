@@ -153,7 +153,8 @@ def work_pending() -> int:
             log.exception("learn run for %s failed", note["id"])
             status = "error"
         vault.set_directive_status(Path(note["path"]), status, key="learn")
-        con.execute("UPDATE notes SET learn=? WHERE id=?", (status, note["id"]))
+        con.execute("UPDATE notes SET learn=? WHERE id=? AND vault='personal'",
+                    (status, note["id"]))
         con.commit()
         vault._git_commit(cfg.vault_dir, f"learn run: {note['id']} ({status})")
     if ran:

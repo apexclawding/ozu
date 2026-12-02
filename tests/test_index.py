@@ -171,3 +171,212 @@ def test_a_learning_note_keeps_its_whole_first_takeaway(env, monkeypatch):
     fm, body = okf.parse_frontmatter(path.read_text())
     assert fm["description"] == takeaway
     assert f"> Summary: {takeaway}" in body
+
+
+# ---------- one id, two vaults ----------
+# A note's id is its filename, and both vaults are indexed into one table.
+# Keyed on the id alone, indexing a note in one vault replaced the row (and
+# the search text) of the same-named note in the other: one of them vanished
+# from search, the graph and the digest, silently.
+
+SAME = "20260101-sample"
+OTHER_ID = "20260102-sample-other"
+
+
+def _write(vault_dir, note_id, title, body, related=()):
+    folder = vault_dir / "topics" / "shared"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{note_id}.md"
+    rel = ", ".join(related)
+    path.write_text(
+        f"---\ntype: Note\nid: {note_id}\ntitle: {title}\ndescription: {title}.\n"
+        f"created: 2026-01-01\ntags: [shared]\nrelated: [{rel}]\n---\n\n{body}\n")
+    return path
+
+
+def _fts(con):
+    return {tuple(r) for r in con.execute(
+        "SELECT id, vault, title, body, tags FROM notes_fts")}
+
+
+def _both(env):
+    mine = _write(env.vault_dir, SAME, "Plain sample", "personalword garden",
+                  related=[OTHER_ID])
+    _write(env.vault_dir, OTHER_ID, "Other sample", "another garden")
+    walled = _write(env.work_vault_dir, SAME, "Walled sample", "walledword secret")
+    return mine, walled
+
+
+def test_the_same_id_in_both_vaults_keeps_both_notes(env):
+    from ozu import db, indexer
+    mine, walled = _both(env)
+    con = db.connect(env.db_path)
+    # either order: the second write must not evict the first
+    for order in ((mine, "personal"), (walled, "work")), ((walled, "work"), (mine, "personal")):
+        con.execute("DELETE FROM notes")
+        con.execute("DELETE FROM notes_fts")
+        con.execute("DELETE FROM edges")
+        indexer.index_file(con, env.vault_dir / "topics" / "shared" / f"{OTHER_ID}.md")
+        for path, label in order:
+            indexer.index_file(con, path, vault=label)
+        con.commit()
+        rows = {(r["id"], r["vault"]): r["title"] for r in con.execute(
+            "SELECT id, vault, title FROM notes WHERE id=?", (SAME,))}
+        assert rows == {(SAME, "personal"): "Plain sample", (SAME, "work"): "Walled sample"}
+        # personal search finds the personal note and never the walled one
+        assert [(r["id"], r["title"]) for r in db.search_notes(con, "personalword")] \
+            == [(SAME, "Plain sample")]
+        assert db.search_notes(con, "walledword") == []
+        assert [r["title"] for r in db.search_notes(con, "walledword", vault="work")] \
+            == ["Walled sample"]
+        # the walled note's indexing did not clear the personal note's links
+        assert {(e["src"], e["dst"]) for e in db.neighbors(con, SAME, vault="personal")} \
+            == {(SAME, OTHER_ID)}
+        assert {(e["src"], e["dst"]) for e in db.neighbors(con, OTHER_ID, vault="personal")} \
+            == {(SAME, OTHER_ID)}
+
+
+def test_a_rebuild_of_both_vaults_matches_the_live_index(env):
+    from ozu import db, indexer
+    mine, walled = _both(env)
+    con = db.connect(env.db_path)
+    indexer.index_file(con, env.vault_dir / "topics" / "shared" / f"{OTHER_ID}.md")
+    indexer.index_file(con, mine)
+    indexer.index_file(con, walled, vault="work")
+    con.commit()
+    live = (_graph(con), _fts(con))
+    assert len(live[0][1]) == 3 and len(live[1]) == 3
+    indexer.rebuild()
+    con = db.connect(env.db_path)
+    assert (_graph(con), _fts(con)) == live
+
+
+def test_deleting_one_file_removes_only_its_own_row(env):
+    from ozu import db, indexer
+    mine, walled = _both(env)
+    indexer.rebuild()
+    walled.unlink()
+    indexer.rebuild()
+    con = db.connect(env.db_path)
+    assert {(r["id"], r["vault"]) for r in con.execute(
+        "SELECT id, vault FROM notes WHERE id=?", (SAME,))} == {(SAME, "personal")}
+    assert [r["id"] for r in db.search_notes(con, "personalword")] == [SAME]
+    assert {r[1] for r in _fts(con) if r[0] == SAME} == {"personal"}
+
+    _write(env.work_vault_dir, SAME, "Walled sample", "walledword secret")
+    mine.unlink()
+    indexer.rebuild()
+    con = db.connect(env.db_path)
+    assert {(r["id"], r["vault"]) for r in con.execute(
+        "SELECT id, vault FROM notes WHERE id=?", (SAME,))} == {(SAME, "work")}
+    assert db.search_notes(con, "personalword") == []
+    assert db.search_notes(con, "walledword") == []
+    assert db.neighbors(con, SAME, vault="personal") == []
+
+
+def test_the_rebuild_carries_each_notes_own_source_page(env):
+    from ozu import db, indexer
+    mine, walled = _both(env)
+    con = db.connect(env.db_path)
+    p1 = db.enqueue_page(con, "a" * 64, "x.pdf", "Inbox", 1, "a.png")
+    p2 = db.enqueue_page(con, "b" * 64, "y.pdf", "Inbox", 1, "b.png")
+    indexer.index_file(con, mine, source_page=p1)
+    indexer.index_file(con, walled, vault="work", source_page=p2)
+    con.commit()
+    indexer.rebuild()
+    con = db.connect(env.db_path)
+    assert {r["vault"]: r["source_page"] for r in con.execute(
+        "SELECT vault, source_page FROM notes WHERE id=?", (SAME,))} \
+        == {"personal": p1, "work": p2}
+
+
+# ---------- migration from the id-only key ----------
+
+_OLD_NOTES = """
+CREATE TABLE pages (id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL,
+    pdf_path TEXT NOT NULL, notebook TEXT NOT NULL, page_no INTEGER NOT NULL,
+    image_path TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', error TEXT,
+    created_at REAL NOT NULL, processed_at REAL);
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY, vault TEXT NOT NULL, path TEXT NOT NULL,
+    title TEXT NOT NULL, topic TEXT NOT NULL, summary TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '', created TEXT NOT NULL,
+    needs_review INTEGER NOT NULL DEFAULT 0,
+    source_page INTEGER REFERENCES pages(id));
+CREATE VIRTUAL TABLE notes_fts USING fts5(
+    id UNINDEXED, title, body, tags, tokenize='porter unicode61');
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE actions (id INTEGER PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES notes(id), text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+INSERT INTO pages (id, sha256, pdf_path, notebook, page_no, image_path, created_at)
+    VALUES (7, 'abc', 'x.pdf', 'Inbox', 1, 'x.png', 0);
+INSERT INTO notes VALUES ('20260101-sample', 'personal', '/v/20260101-sample.md',
+    'Plain sample', 'shared', 'A sample.', 'shared', '2026-01-01', 0, 7);
+INSERT INTO notes VALUES ('20260103-walled', 'work', '/w/20260103-walled.md',
+    'Walled sample', 'shared', 'Walled.', '', '2026-01-03', 0, NULL);
+INSERT INTO notes_fts VALUES ('20260101-sample', 'Plain sample', 'personalword', 'shared');
+INSERT INTO notes_fts VALUES ('20260103-walled', 'Walled sample', 'walledword', '');
+INSERT INTO meta VALUES ('indexed_head', 'deadbeef');
+INSERT INTO meta VALUES ('mail_seeded', '1');
+INSERT INTO actions (note_id, text, created) VALUES ('20260101-sample', 'water it', 1);
+"""
+
+
+def test_an_old_db_is_rekeyed_in_place_and_rebuilt_next_tick(tmp_path):
+    import sqlite3
+    from ozu import db
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(_OLD_NOTES)
+    old.commit()
+    actions_ddl = old.execute(
+        "SELECT sql FROM sqlite_master WHERE name='actions'").fetchone()[0]
+    old.close()
+
+    con = db.connect(path)
+    pk = sorted((r["pk"], r["name"]) for r in con.execute("PRAGMA table_info(notes)")
+                if r["pk"])
+    assert [n for _, n in pk] == ["id", "vault"]
+    assert "vault" in {r["name"] for r in con.execute("PRAGMA table_info(notes_fts)")}
+    # the derived rows came across, so the index is served until the rebuild
+    rows = {r["id"]: (r["vault"], r["source_page"], r["claude"]) for r in
+            con.execute("SELECT id, vault, source_page, claude FROM notes")}
+    assert rows == {"20260101-sample": ("personal", 7, ""),
+                    "20260103-walled": ("work", None, "")}
+    assert [r["id"] for r in db.search_notes(con, "personalword")] == ["20260101-sample"]
+    assert db.search_notes(con, "walledword") == []
+    assert [r["id"] for r in db.search_notes(con, "walledword", vault="work")] \
+        == ["20260103-walled"]
+    # the next catch_up rebuilds, restoring any row an old collision evicted
+    assert db.get_meta(con, "indexed_head") is None
+    # ledgers untouched: rows, other meta keys, and the actions DDL itself
+    assert [tuple(r) for r in con.execute("SELECT note_id, text FROM actions")] \
+        == [("20260101-sample", "water it")]
+    assert db.get_meta(con, "mail_seeded") == "1"
+    assert con.execute("SELECT sql FROM sqlite_master WHERE name='actions'"
+                       ).fetchone()[0] == actions_ddl
+    con.close()
+
+    # a second connect finds the new shape and leaves it be
+    con = db.connect(path)
+    db.set_meta(con, "indexed_head", "cafe")
+    con.close()
+    con = db.connect(path)
+    assert db.get_meta(con, "indexed_head") == "cafe"
+    assert con.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 2
+
+
+def test_paper_names_only_the_personal_note_of_a_shared_id(env):
+    """The digest's action list joined actions to notes on the id alone, so
+    an action on a note whose id a walled note shares printed twice, once
+    under the walled note's title."""
+    import datetime as dt
+    from ozu import brief, db, digest, indexer
+    _both(env)
+    indexer.rebuild()
+    con = db.connect(env.db_path)
+    db.add_action(con, SAME, "water the garden")
+    assert [tuple(r) for r in digest.gather()["actions"]] \
+        == [("water the garden", "Plain sample")]
+    assert [a["text"] for a in brief._actions(con, dt.date.today())] == ["water the garden"]

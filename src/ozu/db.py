@@ -26,8 +26,11 @@ CREATE TABLE IF NOT EXISTS pages (
     processed_at REAL
 );
 
+-- notes / notes_fts: one row per (id, vault). A note's id is its filename,
+-- and the two vaults are indexed into one table, so the same filename can
+-- exist in both; keyed on id alone, either would silently evict the other.
 CREATE TABLE IF NOT EXISTS notes (
-    id TEXT PRIMARY KEY,                      -- YYYYMMDD-slug
+    id TEXT NOT NULL,                         -- YYYYMMDD-slug
     vault TEXT NOT NULL,                      -- personal | work
     path TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -39,11 +42,12 @@ CREATE TABLE IF NOT EXISTS notes (
     claude TEXT NOT NULL DEFAULT '',          -- '' | requested | done | error
     research TEXT NOT NULL DEFAULT '',        -- '' | requested | done | error
     learn TEXT NOT NULL DEFAULT '',           -- '' | requested | done | error | skipped
-    source_page INTEGER REFERENCES pages(id)
+    source_page INTEGER REFERENCES pages(id),
+    PRIMARY KEY (id, vault)
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-    id UNINDEXED, title, body, tags, tokenize='porter unicode61'
+    id UNINDEXED, title, body, tags, vault UNINDEXED, tokenize='porter unicode61'
 );
 
 CREATE TABLE IF NOT EXISTS edges (
@@ -61,7 +65,7 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE TABLE IF NOT EXISTS actions (
     id INTEGER PRIMARY KEY,
-    note_id TEXT NOT NULL REFERENCES notes(id),
+    note_id TEXT NOT NULL,                    -- a personal note (the wall: no actions behind it)
     text TEXT NOT NULL,
     done INTEGER NOT NULL DEFAULT 0,
     created REAL NOT NULL
@@ -189,6 +193,7 @@ def _migrate(con: sqlite3.Connection) -> None:
     if "learn" not in have_notes:
         con.execute("ALTER TABLE notes ADD COLUMN learn TEXT NOT NULL DEFAULT ''")
         con.commit()
+    _migrate_notes_key(con)
     # builds derives from frontmatter, but the attempt budget has to be
     # readable before `ozu index` next runs — a live box upgrading mid-loop
     # must not lose the counter that stops a relaunch.
@@ -218,6 +223,52 @@ def _migrate(con: sqlite3.Connection) -> None:
         if col not in have_delivered:
             con.execute(f"ALTER TABLE delivered ADD COLUMN {col} {decl}")
             con.commit()
+
+
+_NOTE_COLS = ("id, vault, path, title, topic, summary, tags, created,"
+              " needs_review, claude, research, learn, source_page")
+
+
+def _migrate_notes_key(con: sqlite3.Connection) -> None:
+    """Re-key `notes` and `notes_fts` on (id, vault). Both used to be keyed
+    on the id alone, so indexing a note from one vault replaced the row of
+    the same-named note in the other. They are derived tables, so they are
+    recreated in the new shape — but with their rows copied across, so the
+    index stays served until the next rebuild — and `indexed_head` is
+    cleared so the next `indexer.catch_up` rebuilds from the files and
+    restores whichever row an old collision had evicted. No ledger is
+    touched: `notes` is dropped by name and never renamed, because a rename
+    would rewrite the references other tables' DDL makes to it."""
+    pk = [r["name"] for r in sorted(con.execute("PRAGMA table_info(notes)"),
+                                    key=lambda r: r["pk"]) if r["pk"]]
+    fts = {r["name"] for r in con.execute("PRAGMA table_info(notes_fts)")}
+    if pk == ["id", "vault"] and "vault" in fts:
+        return
+    notes_ddl = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS notes ("):]
+    notes_ddl = notes_ddl[:notes_ddl.index(";") + 1]
+    fts_ddl = SCHEMA[SCHEMA.index("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts"):]
+    fts_ddl = fts_ddl[:fts_ddl.index(";") + 1]
+    con.commit()
+    try:
+        con.execute("BEGIN")
+        notes = con.execute(f"SELECT {_NOTE_COLS} FROM notes").fetchall()
+        # the old fts row carried no vault; its note row (one per id then) does
+        text = con.execute(
+            "SELECT f.id, f.title, f.body, f.tags, n.vault FROM notes_fts f"
+            " JOIN notes n ON n.id = f.id").fetchall()
+        con.execute("DROP TABLE notes")
+        con.execute("DROP TABLE notes_fts")
+        con.execute(notes_ddl)
+        con.execute(fts_ddl)
+        con.executemany(f"INSERT INTO notes ({_NOTE_COLS}) VALUES"
+                        f" ({','.join('?' * 13)})", [tuple(r) for r in notes])
+        con.executemany("INSERT INTO notes_fts (id, title, body, tags, vault)"
+                        " VALUES (?,?,?,?,?)", [tuple(r) for r in text])
+        con.execute("DELETE FROM meta WHERE key='indexed_head'")
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
 
 
 def get_meta(con, key: str) -> str | None:
@@ -281,10 +332,11 @@ def upsert_note(con, *, note_id: str, vault: str, path: str, title: str, topic: 
         (note_id, vault, path, title, topic, summary, ",".join(tags), created,
          int(needs_review), claude, research, learn, source_page),
     )
-    con.execute("DELETE FROM notes_fts WHERE id=?", (note_id,))
+    # scoped by vault: the same id in the other vault is another note
+    con.execute("DELETE FROM notes_fts WHERE id=? AND vault=?", (note_id, vault))
     con.execute(
-        "INSERT INTO notes_fts (id, title, body, tags) VALUES (?,?,?,?)",
-        (note_id, title, body, " ".join(tags)),
+        "INSERT INTO notes_fts (id, title, body, tags, vault) VALUES (?,?,?,?,?)",
+        (note_id, title, body, " ".join(tags), vault),
     )
     if commit:
         con.commit()
@@ -461,7 +513,7 @@ def search_notes(con, query: str, vault: str = "personal", limit: int = 10) -> l
     return con.execute(
         """SELECT n.id, n.title, n.path, n.topic, n.summary, n.tags,
                   snippet(notes_fts, 2, '»', '«', ' … ', 18) AS snippet
-           FROM notes_fts f JOIN notes n ON n.id = f.id
+           FROM notes_fts f JOIN notes n ON n.id = f.id AND n.vault = f.vault
            WHERE notes_fts MATCH ? AND n.vault = ?
            ORDER BY rank LIMIT ?""",
         (query, vault, limit),
@@ -474,10 +526,12 @@ def neighbors(con, note_id: str, depth: int = 1, edge_type: str | None = None,
     allow-list style: it starts only from a note stored with exactly that
     label, and drops every edge whose other end is a note with any other
     label (so it never crosses into one). An id that names no note at all
-    is a dangling link and is returned as before."""
+    is a dangling link and is returned as before. An id stored under both
+    labels is the note with this one: edges are only ever written from
+    personal notes, so its links are that note's."""
     if vault is not None:
-        row = con.execute("SELECT vault FROM notes WHERE id=?", (note_id,)).fetchone()
-        if not row or row["vault"] != vault:
+        if not con.execute("SELECT 1 FROM notes WHERE id=? AND vault=?",
+                           (note_id, vault)).fetchone():
             return []
     seen: set[str] = {note_id}
     frontier = {note_id}
@@ -500,8 +554,8 @@ def neighbors(con, note_id: str, depth: int = 1, edge_type: str | None = None,
             ends = {nid for r in rows for nid in (r["src"], r["dst"])}
             qm = ",".join("?" * len(ends))
             fenced = {r["id"] for r in con.execute(
-                f"SELECT id FROM notes WHERE id IN ({qm}) AND vault != ?",
-                [*ends, vault]).fetchall()} if ends else set()
+                f"SELECT id FROM notes WHERE id IN ({qm}) GROUP BY id"
+                f" HAVING SUM(vault = ?) = 0", [*ends, vault]).fetchall()} if ends else set()
             rows = [r for r in rows if r["src"] not in fenced and r["dst"] not in fenced]
         nxt: set[str] = set()
         for r in rows:
