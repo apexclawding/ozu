@@ -380,3 +380,27 @@ def test_paper_names_only_the_personal_note_of_a_shared_id(env):
     assert [tuple(r) for r in digest.gather()["actions"]] \
         == [("water the garden", "Plain sample")]
     assert [a["text"] for a in brief._actions(con, dt.date.today())] == ["water the garden"]
+
+
+def test_the_rekey_keeps_a_column_a_downstream_added(tmp_path, monkeypatch):
+    """A fork that adds its own column to `notes` (in SCHEMA and in its own
+    `_migrate`) keeps that column's values through the re-key, with no edit
+    to the re-key itself: it copies every column both shapes have."""
+    import sqlite3
+    from ozu import db
+    extra = "    extra TEXT NOT NULL DEFAULT '',\n"
+    anchor = "    source_page INTEGER REFERENCES pages(id),\n    PRIMARY KEY (id, vault)"
+    assert anchor in db.SCHEMA
+    monkeypatch.setattr(db, "SCHEMA", db.SCHEMA.replace(anchor, extra + anchor))
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(_OLD_NOTES)
+    old.execute("ALTER TABLE notes ADD COLUMN extra TEXT NOT NULL DEFAULT ''")
+    old.execute("UPDATE notes SET extra='kept' WHERE id='20260101-sample'")
+    old.commit()
+    old.close()
+
+    con = db.connect(path)
+    assert {r["id"]: r["extra"] for r in con.execute("SELECT id, extra FROM notes")} \
+        == {"20260101-sample": "kept", "20260103-walled": ""}
+    con.close()
