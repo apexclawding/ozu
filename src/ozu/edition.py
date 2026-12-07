@@ -359,6 +359,14 @@ def send(kind: str, today: dt.date | None = None, *, force: bool = False) -> boo
         from . import wiki
         wiki.mark_sheet_sent(con)
     con.commit()
+    if data.get("news"):
+        # the numbers on paper name these links (news.py); saved only now,
+        # after delivery, and never what fails an edition already sent
+        from . import news
+        try:
+            news.save(data["news"], today)
+        except Exception as e:  # noqa: BLE001
+            log.warning("headline list not saved: %s", e)
     mark_dead(con, data["dead"]["new_names"], today)
     log.info("%s sent: %d result(s), learn=%s, digest=%s, wiki=%s, "
              "%d document(s) newly listed as safe to delete", name,

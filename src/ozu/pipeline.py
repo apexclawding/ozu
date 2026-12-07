@@ -17,6 +17,8 @@ Commands:
            one edition now (the timers run morning 07:00, evening 20:00;
            one of each per day unless --force). `mail` = `edition extra`.
            `edition delete-list` prints what is finished with on the device.
+  news     [N ...] [--date YYYY-MM-DD] — the links behind the numbered
+           headlines of the latest Morning (or that day's); no N lists them
   library  every version sent and every copy returned, by thread:
            `library list [kind]`, `library show <thread>`,
            `library backfill [--dry-run]` (copy the documents sent before the
@@ -225,6 +227,45 @@ def _library(cfg, args: list[str]) -> None:
         sys.exit(1)
 
 
+def _news(args: list[str]) -> None:
+    """`ozu news [N ...] [--date YYYY-MM-DD]`: the link behind a number."""
+    import datetime as _dt
+    from . import news
+    usage = "usage: ozu news [N ...] [--date YYYY-MM-DD]"
+    day = None
+    if "--date" in args:
+        i = args.index("--date")
+        try:
+            day = _dt.date.fromisoformat(args[i + 1])
+        except (IndexError, ValueError):
+            print(usage)
+            sys.exit(1)
+        args = args[:i] + args[i + 2:]
+    try:
+        numbers = [int(a) for a in args]
+    except ValueError:
+        print(usage)
+        sys.exit(1)
+    if not numbers:
+        got = news.load(day)
+        if got is None:
+            print("no headline list saved" + (f" for {day}" if day else ""))
+            sys.exit(1)
+        when, items = got
+        print(f"Headlines of {when}:")
+        for it in items:
+            print(f"{it['n']:>3} {it['title']}  ({it['source']})")
+        return
+    when, found, unknown = news.lookup(numbers, day)
+    if when is None:
+        print("no headline list saved" + (f" for {day}" if day else ""))
+        sys.exit(1)
+    for it in found:
+        print(f"{it['n']} · {it['title']} ({it['source']})\n  {it['link'] or '(no link)'}")
+    if unknown:
+        print(f"not on the list of {when}: " + ", ".join(map(str, unknown)))
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -331,6 +372,8 @@ def main() -> None:
             assert held
             print("sent" if edition.send(kind, day, force="--force" in sys.argv)
                   else "nothing sent")
+    elif cmd == "news":
+        _news(sys.argv[2:])
     elif cmd == "library":
         _library(cfg, sys.argv[2:])
     elif cmd == "tick":
