@@ -43,13 +43,26 @@ Rules the page keeps:
 
 Nothing on the page is a `☐` and no gesture is defined on it. Ink written
 there is read like ink anywhere else.
+
+Every headline carries a number, and the list is saved once the edition has
+reached the device (`save`, a JSON file per day under `<home>/news/`), so
+the number on paper fetches the link from somewhere a link can be opened:
+`ozu news 7` prints it, and any other channel can call `lookup`. The links
+are not printed because a reader that cannot open a link gains nothing from
+seeing one (measured on an e-ink device: a URI annotation in a sent PDF did
+nothing when tapped), and a URL on paper is a line of noise per headline.
+The numbers are plain text, never a box, so they mean nothing to the
+annotation pass. OZU_NEWS_HINT replaces the faint line that says how to use
+them, for an install that looks numbers up some other way.
 """
 from __future__ import annotations
 
 import datetime as dt
 import email.utils
 import html
+import json
 import logging
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -312,11 +325,14 @@ def gather(feeds: list[Feed] | None = None, *, now: dt.datetime | None = None,
             if keys & seen:
                 continue
             seen |= keys
-            kept.append(it)
+            kept.append({**it, "source": feed.label})
             n += 1
     if len(missing) == len(feeds):
         return None
     groups = {g: items for g, items in groups.items() if items}
+    # numbered in the order they print, so the number on paper is the key
+    for n, it in enumerate((it for items in groups.values() for it in items), 1):
+        it["n"] = n
     return {"groups": groups, "missing": missing,
             "count": sum(len(v) for v in groups.values()),
             "since": now - dt.timedelta(hours=WINDOW_HOURS)}
@@ -327,14 +343,24 @@ def gather(feeds: list[Feed] | None = None, *, now: dt.datetime | None = None,
 TITLE = "Tech, last 24h"
 
 
+HINT = "For a headline's link: ozu news <number>"
+
+
+def hint() -> str:
+    return os.environ.get("OZU_NEWS_HINT", "").strip() or HINT
+
+
 def body(doc, data: dict) -> None:
     for group, items in data["groups"].items():
         doc.heading(group)
         for it in items:
-            doc.note(it["title"])
+            doc.note(f"{it['n']} · {it['title']}" if it.get("n") else it["title"])
             doc.para(it["meta"], cls="faint")
     if not data["groups"]:
         doc.zero("Nothing new in your feeds since yesterday morning.")
+    elif any(it.get("n") and it.get("link") for items in data["groups"].values()
+             for it in items):
+        doc.para(hint(), cls="faint")
     if data["missing"]:
         doc.para("Could not be fetched: " + ", ".join(data["missing"]), cls="faint")
 
@@ -342,3 +368,62 @@ def body(doc, data: dict) -> None:
 def line(data: dict) -> str:
     n = data["count"]
     return f"{n} tech headline{'' if n == 1 else 's'}" if n else ""
+
+
+# ------------------------------------------------------------------ the saved list
+
+def _dir() -> Path:
+    from .config import get_config
+    return get_config().home / "news"
+
+
+def save(data: dict, day: dt.date, folder: Path | None = None) -> Path | None:
+    """The numbered headlines of the edition that reached the device on
+    `day`. Called only after delivery, so a number always names a line that
+    is on paper; a re-sent edition replaces the day's list with the one it
+    printed."""
+    items = [{"n": it["n"], "title": it["title"], "link": it.get("link", ""),
+              "source": it.get("source", "")}
+             for group in data["groups"].values() for it in group if it.get("n")]
+    if not items:
+        return None
+    folder = folder or _dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{day.isoformat()}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"day": day.isoformat(), "items": items},
+                              ensure_ascii=False, indent=1))
+    tmp.replace(path)
+    return path
+
+
+def load(day: dt.date | None = None, folder: Path | None = None) -> tuple[dt.date, list[dict]] | None:
+    """The list printed on `day`, or with no day the newest one."""
+    folder = folder or _dir()
+    if day is not None:
+        path = folder / f"{day.isoformat()}.json"
+    else:
+        days = sorted(p for p in folder.glob("????-??-??.json")) if folder.is_dir() else []
+        path = days[-1] if days else None
+    if path is None or not path.exists():
+        return None
+    try:
+        saved = json.loads(path.read_text())
+        return dt.date.fromisoformat(saved["day"]), list(saved["items"])
+    except (ValueError, KeyError, TypeError) as e:
+        log.warning("news list %s unreadable: %s", path, e)
+        return None
+
+
+def lookup(numbers: list[int], day: dt.date | None = None,
+           folder: Path | None = None) -> tuple[dt.date | None, list[dict], list[int]]:
+    """(the day looked in, the items found in the order asked, the numbers
+    that name nothing). No saved list is a day of None and every number
+    unknown, never an exception."""
+    got = load(day, folder)
+    if got is None:
+        return None, [], list(numbers)
+    when, items = got
+    by_n = {it["n"]: it for it in items}
+    return (when, [by_n[n] for n in numbers if n in by_n],
+            [n for n in numbers if n not in by_n])
