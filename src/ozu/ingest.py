@@ -153,6 +153,17 @@ def _clean_pages(cfg, pdf: Path, notebook: str,
                      page_no, "the tick check could not run" if ticks is None
                      else "a printed box carries a tick")
             clean.discard(page_no)
+    # A yellow highlight is light, so the grey comparison above cannot see
+    # it: a page whose only new mark is a highlight still has to be read, or
+    # the quote it keeps is lost (`ink.highlight_pages`).
+    if clean:
+        marked = ink.highlight_pages(sent, pdf)
+        for page_no in sorted(clean):
+            if marked is None or ink.has_highlight(marked[page_no - 1]):
+                log.info("ink: %s p%d scores clean but %s; reading it", notebook,
+                         page_no, "the highlight check could not run"
+                         if marked is None else "it carries a yellow highlight")
+                clean.discard(page_no)
     log.info("ink: %s — %d of %d page(s) carry no handwriting (scores %s)",
              notebook, len(clean), len(scores),
              ",".join(str(s) for s in scores))

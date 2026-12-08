@@ -210,6 +210,56 @@ def score_pages(sent: Path, back: Path) -> list[int] | None:
         return None
 
 
+# --- the yellow highlighter -----------------------------------------------------
+#
+# A highlight is the one mark `score_pages` cannot see: it compares grey
+# levels, and a yellow band is light — about 218 of 255 in grey, far above
+# DARK — so a page whose only new mark is a highlight scores as blank and
+# would be filed `skipped`, losing the quote. So the colour itself is
+# compared: pixels that are yellow in the return (red and green high, blue
+# well below both) and were not yellow in the copy we sent, whose own covers
+# carry a gold tint. Lenient on purpose, like everything here: an orange band
+# or a tinted photograph only costs one read, a missed highlight loses the
+# quote. One highlighted line is a band thousands of pixels large at DPI.
+HL_MIN = 150
+HL_RG = (150, 140)       # red and green at least this bright
+HL_GAP = 40              # blue at least this far below both
+
+
+def _rgb(page: "fitz.Page") -> np.ndarray:
+    pix = page.get_pixmap(dpi=DPI, colorspace=fitz.csRGB, alpha=False)
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
+
+
+def _yellow(img: np.ndarray) -> np.ndarray:
+    r, g, b = (img[..., i].astype(np.int16) for i in range(3))
+    return (r >= HL_RG[0]) & (g >= HL_RG[1]) & (b <= np.minimum(r, g) - HL_GAP)
+
+
+def highlight_pages(sent: Path, back: Path) -> list[int] | None:
+    """New yellow pixels per page of the RETURNING document, `UNKNOWN` for a
+    page with no counterpart, None when the comparison cannot be made (the
+    caller then reads every page)."""
+    try:
+        with fitz.open(sent) as a, fitz.open(back) as b:
+            out = [UNKNOWN] * b.page_count
+            for n in range(min(a.page_count, b.page_count)):
+                A, B = _rgb(a[n]), _rgb(b[n])
+                h = min(A.shape[0], B.shape[0]) * int(KEEP * 100) // 100
+                w = min(A.shape[1], B.shape[1])
+                fresh = _yellow(B[:h, :w]) & ~_dilate(_yellow(A[:h, :w]), HALO)
+                out[n] = int(_denoise(fresh).sum())
+            return out
+    except Exception:
+        log.warning("ink: could not look for highlights in %s; reading every page",
+                    back.name, exc_info=True)
+        return None
+
+
+def has_highlight(score: int) -> bool:
+    return score == UNKNOWN or score >= HL_MIN
+
+
 def has_ink(score: int, threshold: int = THRESHOLD) -> bool:
     """UNKNOWN pages read as inked: a page with nothing to compare against is
     a page nobody has looked at, and the only safe answer is to read it."""

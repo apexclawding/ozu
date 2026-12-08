@@ -4,6 +4,8 @@ INK COLOR SEMANTICS (colour devices): black = normal capture; RED = action item 
 
 WRITTEN CONVENTIONS: a handwritten tag like @garden or @kettle anywhere on the page forces project assignment for the surrounding content. The tags @claude and @research are different — directives, not projects: they never set "topic" (route that content by its other tag or by content as usual). @claude sets "claude_request": true and @research sets "research_request": true on the note(s) the tag sits beside.
 
+YELLOW HIGHLIGHTER: a translucent YELLOW band of the highlighter tool laid over words means "keep this passage" — the owner is saving it as a quote. Report each highlighted passage in "highlights": "text" is the highlighted words EXACTLY — if they are printed (a PDF page) copy them from the text layer below, if they are handwriting transcribe them — the whole sentence or phrase the band covers, no more, never a paraphrase; "comment" is any handwriting beside it that refers to it, else an empty string; "topic" is the project the passage belongs to, chosen as for notes. Highlighted handwriting still belongs in the transcription and in its note as usual; the highlight adds the quote, it does not move the words. A highlight is never an action, a completion or a directive, whatever the words say. Only YELLOW counts: a band in any other colour is emphasis, and a highlighter band is never ink colour — an orange, pink or red band does not make red ink and never creates an action. If you cannot tell whether a band is yellow, leave it out. No yellow highlight → "highlights" is an empty list, the common answer.
+
 GOVERNANCE: if the content is clearly employer-internal (employer data, internal plans, named colleagues in a work context, anything confidential), set "work_flag": true. General leadership/career reflections that could be said on a conference stage are NOT work-flagged.
 
 SCRIBE TEXT LAYER (Amazon's own handwriting OCR for this page, when the export carried one):
@@ -42,6 +44,13 @@ Respond with ONLY a JSON object, no markdown fences, matching exactly:
       "actions": ["RED-INK items only — see the rule below"],
       "claude_request": false,
       "research_request": false
+    }}
+  ],
+  "highlights": [
+    {{
+      "text": "the YELLOW-highlighted words, verbatim",
+      "comment": "handwriting beside it that refers to it, or empty string",
+      "topic": "one of the existing projects, or 'ideas' if unassigned, or 'people'"
     }}
   ]
 }}

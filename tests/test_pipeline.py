@@ -65,6 +65,7 @@ MOCK_RESULT = {
         "research_request": False,
     }],
     "completions": [],
+    "highlights": [],
 }
 
 

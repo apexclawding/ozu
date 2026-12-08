@@ -92,6 +92,8 @@ def source_text(case) -> str:
             parts += [w["title"], w["what"]]
         for n in b.get("lately") or []:
             parts += [n["title"], n["summary"]]
+        if b.get("quote"):
+            parts += [b["quote"]["text"], b["quote"]["source"]]
         for items in ((p.get("news") or {}).get("groups") or {}).values():
             for it in items:
                 parts += [it["title"], it["meta"]]

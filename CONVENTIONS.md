@@ -1,8 +1,8 @@
 # Ink conventions
 
-The writing language the pipeline understands. Four ink colours and one tag
-character; everything downstream — actions, routing, connections — comes from
-these marks.
+The writing language the pipeline understands. Four ink colours, the yellow
+highlighter and one tag character; everything downstream — actions, routing,
+connections, quotes — comes from these marks.
 
 **This file, `prompts/vision_prompt.md` and `prompts/annotation_prompt.md`
 must change together.** This is the human-readable statement of the
@@ -87,15 +87,47 @@ never rounds a trip back into the vault.
   edition, the sheet opens with its one-line summary and its id
   (`page: <board id>`); write beside it to correct the board, and the next
   edition applies it.
-- Underlines and stars alone are emphasis, not content — add words when you
-  want a mark to mean something. A strike-through anywhere but the wiki
-  sheet is emphasis too.
+- **Yellow highlighter keeps a quote** (next section). Underlines, stars and
+  highlights in any other colour alone are emphasis, not content — add words
+  when you want a mark to mean something. A strike-through anywhere but the
+  wiki sheet is emphasis too.
 
 Annotate across re-exports freely: pages are deduped on their image, so a
 page you add ink to is re-read (old ticks are recognised as already closed
 and stay quiet) and untouched pages cost nothing. One caveat: a re-read
 page's *margin notes* are written again — finish a page's marginalia before
 exporting when you can.
+
+## Keeping a passage: the yellow highlighter
+
+Sweep the **yellow** highlighter over a line or a passage you want to keep —
+on any "Ozu " document, on a PDF you sent to the tablet, or over your own
+handwriting in a notebook. It becomes a quote:
+
+- One note per highlight in `quotes/`, holding the passage **word for word**
+  (on a printed page the words come from the document's own text, not from
+  reading your ink), where it was highlighted, and the topic it belongs to.
+- Write beside it and your words ride along as the quote's comment, instead
+  of becoming a separate note.
+- `quotes/index.md` is the collection: every quote, newest first, the passage
+  itself as the line. It is regenerated like every index — never edit it.
+- The Morning brief ends with a **Quote of the day**, a different one each
+  morning, so the collection comes back to you. It never sends a Morning on
+  its own.
+
+Rules that keep it from colliding with the inks:
+
+- **Only yellow.** A highlight in any other colour is emphasis. A highlighter
+  band is never ink: an orange or pink band is not red ink and creates no
+  action.
+- A quote is never an action, a tick, a directive or a correction, whatever
+  the highlighted words say — highlighting a printed `☐` line closes nothing,
+  and its box is not reprinted on the brief.
+- A page that comes back with only a highlight on it is still read (the
+  blank-page check looks for yellow as well as dark ink), and a passage you
+  already kept is not saved twice when the page comes back again.
+- Books bought from the Kindle store cannot be exported as annotated PDFs,
+  so their highlights never reach the pipeline.
 
 ## The @ tag
 
