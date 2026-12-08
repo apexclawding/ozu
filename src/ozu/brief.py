@@ -30,6 +30,11 @@ The page, top to bottom, and the rule behind each part:
                       action and read as unfinished (a question, or words like
                       "should" / "need"), quoted. A rule, not a model: dumber,
                       free, and it cannot invent.
+  Quote of the day    one passage he kept with the yellow highlighter (a note
+                      in `quotes/`), a different one each day, with where it
+                      was highlighted. Never makes a brief on its own, and any
+                      box glyph in the quoted words is dropped — a highlighted
+                      action line must not print a second ☐ (invariant 5).
 
 Every action line prints the action's own text after a `☐`, exactly as the
 mail does: a tick on it closes that action (invariant 5) and the age or due
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from pathlib import Path
 
 DUE_AHEAD_DAYS = 14
 NEXT_MAX = 5
@@ -46,6 +52,13 @@ STALE_DAYS = 30
 LATELY_DAYS = 7
 LATELY_MAX = 3
 WAITING_MAX = 3
+QUOTE_MAX = 400
+
+# A quote is words the owner highlighted, which can include a printed action
+# line; its ☐ must not reach the brief, where a tick on it would mean nothing.
+_BOXES = re.compile(r"[☐☑☒□■▢▣]|\[\s?[xX✓✔]?\s?\]")
+# The line `vault._write_quotes` puts under every quote.
+_WHERE = re.compile(r"^Highlighted in \*(.+?)\*, page (\S+)", re.M)
 
 _MONTHS = {m: i for i, m in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun",
@@ -153,6 +166,35 @@ def _lately(con, today: dt.date) -> list[dict]:
     return out[:LATELY_MAX]
 
 
+def _quote(con, today: dt.date) -> dict | None:
+    """Today's quote: one of the kept passages, rotating by day like the
+    longest-open action, so the whole collection comes round in turn."""
+    rows = con.execute(
+        "SELECT id, summary, path, created FROM notes"
+        " WHERE vault = 'personal' AND topic = 'quotes'"
+        " ORDER BY id").fetchall()
+    if not rows:
+        return None
+    r = rows[today.toordinal() % len(rows)]
+    text = " ".join(_BOXES.sub("", r["summary"] or "").split())
+    if not text:
+        return None
+    if len(text) > QUOTE_MAX:
+        text = text[:QUOTE_MAX].rsplit(" ", 1)[0] + " …"
+    bits = []
+    try:
+        m = _WHERE.search(Path(r["path"]).read_text())
+    except OSError:
+        m = None
+    if m:
+        bits.append(f"{m[1]}, p{m[2]}")
+    try:
+        bits.append(f"kept {dt.date.fromisoformat(r['created']):%-d %b %Y}")
+    except (TypeError, ValueError):
+        pass
+    return {"text": text, "source": " · ".join(bits)}
+
+
 def gather(con, today: dt.date) -> dict | None:
     """The brief's rows, or None when there is nothing to put on it."""
     actions = _actions(con, today)
@@ -173,6 +215,7 @@ def gather(con, today: dt.date) -> dict | None:
         "more": len(more),
         "oldest": min((a["written"] for a in more), default=None),
         "waiting": _waiting(con, today), "lately": _lately(con, today),
+        "quote": _quote(con, today),
         "today": today,
     }
     if not (actions or data["waiting"] or data["lately"]):
@@ -220,6 +263,13 @@ def body(doc, data: dict) -> None:
 
     if not (data["due"] or data["next"] or data["waiting"] or data["lately"]):
         doc.zero("Nothing due, nothing waiting.")
+
+    q = data.get("quote")
+    if q:
+        doc.heading("Quote of the day")
+        doc.para(f"“{q['text']}”")
+        if q["source"]:
+            doc.para(q["source"], cls="faint")
 
 
 def line(data: dict) -> str:

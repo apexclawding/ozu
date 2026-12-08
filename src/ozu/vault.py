@@ -201,8 +201,82 @@ def write_notes(result: dict, *, notebook: str, page_row_id: int,
         ids.append(note_id)
         log.info("wrote %s → %s", note_id, rel_path)
 
+    quotes = _write_quotes(
+        con, vault_dir, result.get("highlights") or [], notebook=notebook,
+        page_no=page_no, page_row_id=page_row_id, vault_name=vault_name,
+        asset_rel=asset_path.relative_to(vault_dir).as_posix(),
+        page_source=page_source, page_notes=list(ids), related_build=related_build,
+        generated_by=by, needs_review=needs_review, today=today)
+
     okf.regenerate(vault_dir)
-    _git_commit(vault_dir, f"pipeline: {len(ids)} note(s) from {notebook}")
+    what = f"{len(ids)} note(s)" + (f", {len(quotes)} quote(s)" if quotes else "")
+    _git_commit(vault_dir, f"pipeline: {what} from {notebook}")
+    return ids + quotes
+
+
+QUOTES_DIR = "quotes"
+_QUOTE_TITLE_WORDS = 8
+
+
+def _quote_key(text: str) -> str:
+    """Compare quotes without case, spacing or trailing punctuation: a page
+    re-read because new ink was added reports its old highlights again, and
+    the reader's copy of them may differ by a space or a final full stop."""
+    return re.sub(r"\s+", " ", text).strip(" .…\"'“”").casefold()
+
+
+def _write_quotes(con, vault_dir: Path, highlights: list, *, notebook: str,
+                  page_no, page_row_id: int, vault_name: str, asset_rel: str,
+                  page_source, page_notes: list[str], related_build: str | None,
+                  generated_by: str, needs_review: bool, today: str) -> list[str]:
+    """One note in `quotes/` per yellow highlight. The folder's generated
+    `index.md` is the collection — every quote, newest first, the passage
+    itself as the index line — so there is no second registry to keep (OKF,
+    single writer). A quote is never an action and never a directive: it
+    carries no `claude:`/`research:` key and adds no `actions` row, whatever
+    the highlighted words say."""
+    qdir = vault_dir / QUOTES_DIR
+    seen = {_quote_key(r["summary"] or "") for r in con.execute(
+        "SELECT summary FROM notes WHERE topic = ? AND vault = ?",
+        (QUOTES_DIR, vault_name))}
+    ids: list[str] = []
+    for h in highlights:
+        if not isinstance(h, dict):
+            continue
+        text = " ".join(str(h.get("text") or "").split())
+        key = _quote_key(text)
+        if not key:
+            continue
+        if key in seen:
+            log.info("quote already kept: %r", text[:80])
+            continue
+        seen.add(key)
+        qdir.mkdir(parents=True, exist_ok=True)
+        words = text.split()
+        title = " ".join(words[:_QUOTE_TITLE_WORDS]).rstrip(",;:")
+        if len(words) > _QUOTE_TITLE_WORDS:
+            title += " …"
+        topic = canonical_topic(_slugify(h.get("topic") or "ideas"))
+        note_id, path = _unique_id(vault_dir, qdir, _slugify(title), today)
+        comment = " ".join(str(h.get("comment") or "").split())
+        related = list(page_notes)
+        why = {nid: "written on the same page" for nid in page_notes}
+        if related_build and related_build not in related:
+            related.append(related_build)
+            why[related_build] = "highlighted on this Build"
+        body = "\n".join([f"> {text}", "",
+                          f"Highlighted in *{notebook}*, page {page_no} · {topic}"]
+                         + ([f"\n## Comment\n\n{comment}"] if comment else []))
+        fields = dict(id=note_id, title=title, description=text,
+                      tags=["quote", topic], created=today, updated=today,
+                      source=f"highlight:{notebook}/p{page_no}", image=asset_rel,
+                      related=related, related_why=why or None)
+        _emit(vault_dir, path, fields=fields, body=body, generated_by=generated_by,
+              sources=page_source, needs_review=needs_review, regenerate=False)
+        indexer.index_file(con, path, vault=vault_name, source_page=page_row_id)
+        con.commit()
+        ids.append(note_id)
+        log.info("kept quote %s from %s p%s", note_id, notebook, page_no)
     return ids
 
 

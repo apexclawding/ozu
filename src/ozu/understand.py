@@ -188,12 +188,31 @@ BUILD_DIRECTIVE_SCHEMA = {
     },
 }
 
+# A passage the owner swept with the YELLOW highlighter: "keep this". `text`
+# is the highlighted words verbatim (the printed text layer when they are
+# print, the transcription when they are handwriting); `comment` is any
+# handwriting beside it that refers to it; `topic` is the project the passage
+# belongs to. Each becomes a quote note in `quotes/` (vault.write_notes),
+# never an action and never a directive — whatever the words say.
+HIGHLIGHT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["text", "comment", "topic"],
+    "properties": {
+        "text": {"type": "string", "description": "the highlighted words, verbatim"},
+        "comment": {"type": "string",
+                    "description": "handwriting beside it that refers to it, or empty"},
+        "topic": {"type": "string",
+                  "description": "an existing project, or 'ideas', or 'people'"},
+    },
+}
+
 PAGE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "required": ["transcription", "drawing_description", "mermaid", "confidence",
                  "work_flag", "completions", "build_directive", "build_ref",
-                 "notes"],
+                 "notes", "highlights"],
     "properties": {
         "transcription": {"type": "string"},
         "drawing_description": {"type": "string"},
@@ -206,6 +225,7 @@ PAGE_SCHEMA = {
         "build_ref": {"type": ["string", "null"],
                       "description": "the printed Build id (B-yymmdd-xxxx) this page belongs to, or null"},
         "notes": {"type": "array", "items": NOTE_SCHEMA},
+        "highlights": {"type": "array", "items": HIGHLIGHT_SCHEMA},
     },
 }
 

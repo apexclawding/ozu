@@ -53,6 +53,7 @@ LEGACY_REGISTRIES = ("INDEX.md", "_topic.md")   # pre-OKF; their presence is an 
 # already sets, so a note's kind never has to be guessed from its folder.
 TYPE_BY_SOURCE = {
     "scribe": "Note",            # a handwritten page, read by the vision pass
+    "highlight": "Quote",        # a passage kept with the yellow highlighter
     "voice": "Voice Memo",       # transcribed on-device by a capture bridge
     "youtube": "Transcript",     # captions of a pinned video
     "web": "Article",            # a link read into a learning source (articles.py)

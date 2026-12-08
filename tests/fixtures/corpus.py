@@ -291,6 +291,11 @@ CASES["edition"] = {
             "lately": [{"title": "Should the shed face south?",
                         "summary": "Morning sun ② vs. shade ③ — decide before the order.",
                         "created": "2026-09-09"}],
+            # a kept quote (yellow highlighter), with the glyphs a book face
+            # carries; never a box (brief._BOXES strips one)
+            "quote": {"text": "The first draft of anything is a map of the "
+                              "ground, not the territory — revisit it ② times.",
+                      "source": "Ozu Learn 2026-09-04, p3 · kept 4 Sep 2026"},
         },
         # Tech, last 24h (news.py): headlines as the feeds give them, with
         # the glyphs a non-English source carries and a long title.
