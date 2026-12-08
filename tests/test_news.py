@@ -74,7 +74,8 @@ def test_three_dialects_parse_to_the_same_shape():
     assert rss[0]["when"] == NOW - dt.timedelta(hours=2)
     assert rss[0]["cats"] == ["BUSINESS"]
     atom = parse_feed(ATOM)
-    assert atom[0] == {"title": "Kernel 7.0 ships", "link": "https://b.example/k",
+    assert atom[0] == {"title": "Kernel 7.0 ships", "full": "Kernel 7.0 ships",
+                       "link": "https://b.example/k", "origin": "", "excerpt": "",
                        "when": NOW - dt.timedelta(hours=4), "cats": []}
     rdf = parse_feed(RDF)
     assert [i["title"] for i in rdf] == ["Robot carts", "An opinion", "Chip plant"]
@@ -235,15 +236,19 @@ def _page():
         {"https://a.": RSS2, "https://b.": ATOM, "https://c.": RDF}))
 
 
-def test_headlines_are_numbered_in_the_order_they_print(monkeypatch):
+def test_every_headline_prints_a_code_and_the_code_is_the_key(monkeypatch):
     """A device that cannot open a link (a URI annotation in a sent PDF did
-    nothing when tapped) still carries a number, and the number is the key
-    to the link."""
-    from ozu.news import body
+    nothing when tapped) still carries a code, and the code is the key to
+    the story. Not a number: a number only names a line inside one list,
+    and more than one list is read in a day."""
+    from ozu import news
     data = _page()
-    rows = [(it["n"], it["title"], it["source"]) for g in data["groups"].values() for it in g]
-    assert rows == [(1, "Fresh & new: chips", "Paper"), (2, "Kernel 7.0 ships", "Blog"),
-                    (3, "Robot carts", "Daily"), (4, "Chip plant", "Daily")]
+    items = [it for g in data["groups"].values() for it in g]
+    assert [it["title"] for it in items] == [
+        "Fresh & new: chips", "Kernel 7.0 ships", "Robot carts", "Chip plant"]
+    codes = [it["code"] for it in items]
+    assert len(set(codes)) == 4 and all(news.CODE_RE.match(c) for c in codes)
+    assert "n" not in items[0]
 
     class Doc:
         def __init__(self):
@@ -253,36 +258,152 @@ def test_headlines_are_numbered_in_the_order_they_print(monkeypatch):
             return lambda *a, **k: self.out.append((name, a))
     monkeypatch.delenv("OZU_NEWS_HINT", raising=False)
     d = Doc()
-    body(d, data)
-    assert ("note", ("1 · Fresh & new: chips",)) in d.out
-    assert ("note", ("4 · Chip plant",)) in d.out
-    assert ("para", ("For a headline's link: ozu news <number>",)) in d.out
-    # an install that looks numbers up elsewhere says so instead
-    monkeypatch.setenv("OZU_NEWS_HINT", "Ask the bot for a number")
+    news.body(d, data)
+    assert ("note", (f"{codes[0]} · Fresh & new: chips",)) in d.out
+    assert ("para", ("For a headline's story and link: ozu news <code>",)) in d.out
+    # an install that looks codes up elsewhere says so instead
+    monkeypatch.setenv("OZU_NEWS_HINT", "Ask the bot for a code")
     d = Doc()
-    body(d, data)
-    assert ("para", ("Ask the bot for a number",)) in d.out
+    news.body(d, data)
+    assert ("para", ("Ask the bot for a code",)) in d.out
 
 
-def test_the_list_is_saved_and_looked_up_by_number(tmp_path):
+def test_a_code_reads_from_paper_and_never_as_a_number():
+    from ozu import news
+    for bad in "IL1O0S5Z2B8":
+        assert bad not in news.CODE_REST
+    assert not any(c.isdigit() for c in news.CODE_FIRST)
+    assert news.normalise_code(" k7m ") == "K7M"
+    assert news.normalise_code("7KM") is None and news.normalise_code("KO7") is None
+
+
+def test_the_same_story_keeps_its_code_and_a_clash_moves_on(tmp_path):
+    from ozu import news
+    a = {"title": "A", "link": "https://x.example/a?utm_source=feed"}
+    b = {"title": "B", "link": "https://x.example/b"}
+    news.assign_codes([a], {})
+    again = {"title": "A, retitled", "link": "https://x.example/a"}
+    news.assign_codes([again], {a["code"]: news._story(a)})
+    assert again["code"] == a["code"], "the same story, printed again"
+    # b hashed onto a's code would move to the next free one
+    taken = {}
+    news.assign_codes([a], taken)
+    clash = {"title": "C", "link": "https://x.example/c"}
+    import hashlib
+    start = int(hashlib.sha1(news._story(clash).encode()).hexdigest(), 16)
+    taken[news._code_at(start)] = "someone else"
+    news.assign_codes([clash, b], taken)
+    assert clash["code"] == news._code_at(start + 1)
+    assert len({a["code"], b["code"], clash["code"]}) == 3
+
+
+def test_codes_are_unique_across_the_saved_window(tmp_path):
+    """gather reads the codes already printed: a new story never takes a code
+    a different story holds inside CODE_DAYS."""
+    from ozu import news
+    day1 = _page()
+    news.save(day1, NOW.date() - dt.timedelta(days=1), tmp_path)
+    held = news.taken(tmp_path, NOW.date())
+    assert set(held) == {it["code"] for g in day1["groups"].values() for it in g}
+    other = {"title": "Other", "link": "https://o.example/1"}
+    import hashlib
+    start = int(hashlib.sha1(news._story(other).encode()).hexdigest(), 16)
+    # force the clash: pretend the new story hashes onto a held code
+    code = next(iter(held))
+    held_story = held[code]
+    news.assign_codes([other], {code: held_story} | {news._code_at(start): held_story})
+    assert other["code"] != news._code_at(start)
+    # out of the window, a code is free again
+    assert news.taken(tmp_path, NOW.date() + dt.timedelta(days=news.CODE_DAYS)) == {}
+
+
+def test_the_list_is_saved_and_looked_up_by_code(tmp_path):
     from ozu import news
     data = _page()
     path = news.save(data, dt.date(2026, 11, 30), tmp_path)
     assert path.name == "2026-11-30.json"
-    when, found, unknown = news.lookup([3, 1, 9], folder=tmp_path)
-    assert when == dt.date(2026, 11, 30)
-    assert [(i["n"], i["link"]) for i in found] == [
-        (3, "https://c.example/business/robots"), (1, "https://a.example/1")]
-    assert unknown == [9]
-    # the newest day wins unless a day is named
-    later = {"groups": {"X": [{"n": 1, "title": "Later", "link": "https://l.example/",
-                               "meta": "L", "source": "L"}]}}
+    first = data["groups"]["World"][0]
+    saved = json.loads(path.read_text())["items"][0]
+    assert saved["code"] == first["code"] and saved["full"] == "Fresh & new: chips"
+    later = {"groups": {"X": [{"code": first["code"], "title": "Same story, later",
+                               "link": first["link"], "meta": "L", "source": "L"}]}}
     news.save(later, dt.date(2026, 12, 1), tmp_path)
-    assert news.lookup([1], folder=tmp_path)[1][0]["title"] == "Later"
-    assert news.lookup([1], dt.date(2026, 11, 30), tmp_path)[1][0]["title"] == "Fresh & new: chips"
-    # nothing saved: an answer, not an exception
+    found, unknown = news.lookup_codes([first["code"].lower(), "XXX"],
+                                       dt.date(2026, 12, 2), tmp_path)
+    assert [(i["title"], i["day"]) for i in found] == [("Same story, later", dt.date(2026, 12, 1))]
+    assert unknown == ["XXX"]
+    # outside the window it names nothing
+    assert news.lookup_codes([first["code"]], dt.date(2027, 6, 1), tmp_path)[1] == [first["code"]]
+    assert news.lookup_codes(["K7M"], folder=tmp_path / "none") == ([], ["K7M"])
+
+
+def test_a_list_printed_before_codes_is_still_looked_up_by_number(tmp_path):
+    """Mornings with numbers are on the device and stay there for months."""
+    from ozu import news
+    (tmp_path / "2026-12-07.json").write_text(json.dumps({"day": "2026-12-07", "items": [
+        {"n": 1, "title": "One", "link": "https://o.example/1", "source": "S"},
+        {"n": 7, "title": "Seven", "link": "https://o.example/7", "source": "S"}]}))
+    when, found, unknown = news.lookup([7, 9], dt.date(2026, 12, 7), tmp_path)
+    assert (when, [i["title"] for i in found], unknown) == (dt.date(2026, 12, 7), ["Seven"], [9])
     assert news.lookup([1], folder=tmp_path / "none") == (None, [], [1])
-    assert news.lookup([1], dt.date(2026, 1, 1), tmp_path) == (None, [], [1])
+    # a list with codes answers no number, without an error
+    news.save(_page(), dt.date(2026, 12, 8), tmp_path)
+    assert news.lookup([1], dt.date(2026, 12, 8), tmp_path)[2] == [1]
+
+
+TECHMEME = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Techmeme</title>
+<item><title>A look at a studio that raised $60M for AI films (Variety)</title>
+<link>https://www.techmeme.com/261208/p10#a261208p10</link>
+<description>&lt;A HREF="https://variety.com/2026/biz/news/studio-1236963668/"&gt;&lt;IMG
+ SRC="http://www.techmeme.com/261208/i10.jpg"&gt;&lt;/A&gt;
+&lt;P&gt;&lt;A HREF="https://www.techmeme.com/261208/p10#a261208p10" TITLE="Techmeme permalink"&gt;&lt;/A&gt;
+&lt;A HREF="http://www.variety.com/"&gt;Variety&lt;/A&gt;:&lt;BR&gt;
+&lt;B&gt;A look at a studio that raised $60M for AI films (Variety)&lt;/B&gt;
+ &amp;nbsp; &amp;mdash;&amp;nbsp; The studio pairs its video model with human crews.</description>
+<pubDate>Mon, 30 Nov 2026 04:40:01 +0000</pubDate></item>
+</channel></rss>"""
+
+BLOG = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>b</title>
+<item><title>My take on the studio</title><link>https://blog.example/take</link>
+<description>&lt;a href="https://variety.com/2026/biz/news/studio-1236963668/"&gt;Variety&lt;/a&gt; says...</description>
+<pubDate>Mon, 30 Nov 2026 04:00:00 +0000</pubDate></item></channel></rss>"""
+
+
+def test_an_aggregator_item_is_saved_with_the_story_and_not_the_permalink():
+    """`Ozu news 7` once answered with a Techmeme permalink: a page of forty
+    headlines, not the story. The story's address is in the item's own
+    description, first among the links that leave the aggregator."""
+    from ozu.news import Feed, gather
+    data = gather([Feed("H", "Techmeme", "https://www.techmeme.com/feed.xml", 2),
+                   Feed("H", "Blog", "https://blog.example/feed", 2)],
+                  now=NOW, fetch=_fetcher({"https://www.techmeme.": TECHMEME,
+                                           "https://blog.": BLOG}))
+    tm, blog = data["groups"]["H"]
+    assert tm["link"] == "https://variety.com/2026/biz/news/studio-1236963668/"
+    assert tm["via"] == "https://www.techmeme.com/261208/p10#a261208p10"
+    assert tm["meta"].startswith("Techmeme · variety.com · ")
+    assert tm["excerpt"] == "The studio pairs its video model with human crews."
+    # an ordinary feed keeps its own link, whatever its description cites
+    assert blog["link"] == "https://blog.example/take" and blog["via"] == ""
+
+
+def test_the_gist_is_the_story_s_opening_sentences_or_the_feed_s_excerpt():
+    from ozu import news
+    story = ("By A. Writer\n\n"
+             "The studio raised $60M in October at a $1B valuation. It pairs its "
+             "video model with human crews on every film. Critics are unsure. "
+             "A fourth sentence that should not appear in the gist at all.\n\n"
+             "Later paragraph.")
+    item = {"link": "https://variety.com/x", "excerpt": "The feed's own words, long enough to count as a paragraph here."}
+    g = news.gist(item, read=lambda url: story)
+    assert g.startswith("The studio raised $60M") and "Critics are unsure." in g
+    assert "fourth" not in g and "By A. Writer" not in g
+    # an unreadable page falls back to the feed's excerpt, never an error
+    def boom(url):
+        raise RuntimeError("403")
+    assert news.gist(item, read=boom) == item["excerpt"]
+    assert news.gist(item, read=lambda url: "") == item["excerpt"]
+    assert news.gist({"link": "", "excerpt": ""}) == ""
 
 
 def test_the_list_is_saved_only_once_the_edition_reached_the_device(env, monkeypatch):
@@ -305,15 +426,37 @@ def test_the_list_is_saved_only_once_the_edition_reached_the_device(env, monkeyp
     assert json.loads(saved.read_text())["items"][0]["link"] == "https://a.example/1"
 
 
-def test_the_cli_prints_the_link_behind_a_number(env, monkeypatch, capsys):
+def test_the_cli_prints_the_story_behind_a_code(env, monkeypatch, capsys):
     from ozu import news, pipeline
     from ozu.config import get_config
-    news.save(_page(), dt.date(2026, 11, 30), get_config().home / "news")
-    monkeypatch.setattr(sys, "argv", ["ozu", "news", "3", "12"])
+    data = _page()
+    news.save(data, dt.date.today(), get_config().home / "news")
+    code = data["groups"]["Section"][0]["code"]
+    monkeypatch.setattr(news, "_read_story",
+                        lambda url: "Robots now pull carts in three warehouses near the port. "
+                                    "Each one carries four hundred kilos a trip.")
+    monkeypatch.setattr(sys, "argv", ["ozu", "news", code.lower(), "XXX"])
+    pipeline.main()
+    out = capsys.readouterr().out
+    assert f"{code} · Robot carts (Daily, {dt.date.today()})" in out
+    assert "  Robots now pull carts" in out
+    assert "  https://c.example/business/robots" in out
+    assert "with code XXX" in out
+    monkeypatch.setattr(sys, "argv", ["ozu", "news"])
+    pipeline.main()
+    assert f"{code} Robot carts  (Daily)" in capsys.readouterr().out
+
+
+def test_the_cli_still_reads_an_old_numbered_list(env, monkeypatch, capsys):
+    from ozu import pipeline
+    from ozu.config import get_config
+    folder = get_config().home / "news"
+    folder.mkdir(parents=True)
+    (folder / "2026-12-07.json").write_text(json.dumps({"day": "2026-12-07", "items": [
+        {"n": 3, "title": "Robot carts", "link": "https://c.example/business/robots",
+         "source": "Daily"}]}))
+    monkeypatch.setattr(sys, "argv", ["ozu", "news", "3", "12", "--date", "2026-12-07"])
     pipeline.main()
     out = capsys.readouterr().out
     assert "3 · Robot carts (Daily)\n  https://c.example/business/robots" in out
-    assert "not on the list of 2026-11-30: 12" in out
-    monkeypatch.setattr(sys, "argv", ["ozu", "news"])
-    pipeline.main()
-    assert "  4 Chip plant  (Daily)" in capsys.readouterr().out
+    assert "not on the list of 2026-12-07: 12" in out

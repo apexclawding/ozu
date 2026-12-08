@@ -302,15 +302,15 @@ CASES["edition"] = {
         "news": {
             "groups": {
                 "Headlines": [
-                    {"title": "Zoë's façade: a 2 € RISC-V board ships ② weeks early",
+                    {"code": "K7M", "title": "Zoë's façade: a 2 € RISC-V board ships ② weeks early",
                      "link": "https://example.org/a",
                      "meta": "Hacker News · 812 points · 340 comments · example.org"},
-                    {"title": "Ein sehr langer Titel über Rechenzentren, Energie und "
+                    {"code": "AX3", "title": "Ein sehr langer Titel über Rechenzentren, Energie und "
                               "die Frage, wer die Netze bezahlt, wenn alle gleichzeitig "
                               "trainieren wollen …",
-                     "link": "https://example.org/b", "meta": "Techmeme · 3h ago"}],
+                     "link": "https://example.org/b", "meta": "Techmeme · example.org · 3h ago"}],
                 "World": [
-                    {"title": "Unicode adds 漢字 variants — a font story",
+                    {"code": "TQ9", "title": "Unicode adds 漢字 variants — a font story",
                      "link": "https://example.org/c", "meta": "Example Daily"}],
             },
             "missing": ["Example Wire"], "count": 3,

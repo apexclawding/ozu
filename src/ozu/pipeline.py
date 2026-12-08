@@ -228,10 +228,12 @@ def _library(cfg, args: list[str]) -> None:
 
 
 def _news(args: list[str]) -> None:
-    """`ozu news [N ...] [--date YYYY-MM-DD]`: the link behind a number."""
+    """`ozu news [CODE ...]`: the story behind a printed code — its opening
+    sentences and its link. `ozu news N ... [--date YYYY-MM-DD]` still reads
+    the numbers of a list printed before codes."""
     import datetime as _dt
     from . import news
-    usage = "usage: ozu news [N ...] [--date YYYY-MM-DD]"
+    usage = "usage: ozu news [CODE ...] | ozu news N ... [--date YYYY-MM-DD]"
     day = None
     if "--date" in args:
         i = args.index("--date")
@@ -241,12 +243,7 @@ def _news(args: list[str]) -> None:
             print(usage)
             sys.exit(1)
         args = args[:i] + args[i + 2:]
-    try:
-        numbers = [int(a) for a in args]
-    except ValueError:
-        print(usage)
-        sys.exit(1)
-    if not numbers:
+    if not args:
         got = news.load(day)
         if got is None:
             print("no headline list saved" + (f" for {day}" if day else ""))
@@ -254,16 +251,31 @@ def _news(args: list[str]) -> None:
         when, items = got
         print(f"Headlines of {when}:")
         for it in items:
-            print(f"{it['n']:>3} {it['title']}  ({it['source']})")
+            print(f"{it.get('code') or it.get('n'):>3} {it['title']}  ({it['source']})")
         return
-    when, found, unknown = news.lookup(numbers, day)
-    if when is None:
-        print("no headline list saved" + (f" for {day}" if day else ""))
+    if all(a.isdigit() for a in args):
+        when, found, unknown = news.lookup([int(a) for a in args], day)
+        if when is None:
+            print("no headline list saved" + (f" for {day}" if day else ""))
+            sys.exit(1)
+        for it in found:
+            print(f"{it['n']} · {it['title']} ({it['source']})\n  {it['link'] or '(no link)'}")
+        if unknown:
+            print(f"not on the list of {when}: " + ", ".join(map(str, unknown)))
+        return
+    codes = [news.normalise_code(a) for a in args]
+    if not all(codes):
+        print(usage)
         sys.exit(1)
+    found, unknown = news.lookup_codes(codes)
     for it in found:
-        print(f"{it['n']} · {it['title']} ({it['source']})\n  {it['link'] or '(no link)'}")
+        print(f"{it['code']} · {it.get('full') or it['title']} ({it['source']}, {it['day']})")
+        g = news.gist(it)
+        if g:
+            print(f"  {g}")
+        print(f"  {it['link'] or '(no link)'}")
     if unknown:
-        print(f"not on the list of {when}: " + ", ".join(map(str, unknown)))
+        print(f"no headline in the last {news.CODE_DAYS} days with code " + ", ".join(unknown))
 
 
 def main() -> None:
