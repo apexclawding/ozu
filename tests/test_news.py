@@ -404,6 +404,10 @@ def test_the_gist_is_the_story_s_opening_sentences_or_the_feed_s_excerpt():
     assert news.gist(item, read=boom) == item["excerpt"]
     assert news.gist(item, read=lambda url: "") == item["excerpt"]
     assert news.gist({"link": "", "excerpt": ""}) == ""
+    # a feed's excerpt is often one short line, and still the fallback
+    short = {"link": "https://wall.example/x",
+             "excerpt": "The studio pairs its video model with human crews."}
+    assert news.gist(short, read=boom) == short["excerpt"]
 
 
 def test_the_list_is_saved_only_once_the_edition_reached_the_device(env, monkeypatch):

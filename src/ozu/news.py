@@ -607,12 +607,15 @@ _SENTENCE = re.compile(r"(?<=[.!?…])[\"”’)]?\s+(?=[\"“‘(A-Z0-9])")
 _MD = re.compile(r"^\s*(#+|[-*>]|\d+\.)\s+|[*_`]+|!?\[([^\]]*)\]\([^)]*\)")
 
 
-def sentences(text: str, n: int = GIST_SENTENCES, limit: int = GIST_MAX) -> str:
-    """The first `n` sentences of the first real paragraphs of `text`."""
+def sentences(text: str, n: int = GIST_SENTENCES, limit: int = GIST_MAX,
+              min_words: int = GIST_PARA_MIN) -> str:
+    """The first `n` sentences of the first real paragraphs of `text`. A
+    paragraph under `min_words` is skipped as a byline or a caption — on a
+    page; the feed's excerpt is a single short line by design and passes 1."""
     paras = []
     for raw in re.split(r"\n\s*\n|\n", text or ""):
         p = clean(_MD.sub(lambda m: m.group(2) or "", raw), limit=None)
-        if len(p.split()) >= GIST_PARA_MIN:
+        if len(p.split()) >= min_words:
             paras.append(p)
         if sum(len(_SENTENCE.split(x)) for x in paras) >= n:
             break
@@ -652,4 +655,7 @@ def gist(item: dict, read: Callable[[str], str] | None = None) -> str:
             text = sentences((read or _read_story)(item["link"]))
         except Exception as e:  # noqa: BLE001 - a gist is a courtesy, never a failure
             log.info("news gist: %s unreadable: %s", host(item["link"]), e)
-    return text or sentences(item.get("excerpt") or "", limit=GIST_MAX)
+    # the excerpt is one line, often under GIST_PARA_MIN words (Techmeme's
+    # run 8-15): held to the page's byline filter it vanished, and a
+    # paywalled story came back with no gist at all
+    return text or sentences(item.get("excerpt") or "", min_words=1)
